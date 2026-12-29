@@ -138,6 +138,13 @@ export default {
       return new Response(null, { headers: CORS });
     }
 
+    if (path.startsWith('/work-photos/') && request.method === 'GET') {
+      if (!env.ASSETS || typeof env.ASSETS.fetch !== 'function') {
+        return new Response('Photo library unavailable', { status: 503 });
+      }
+      return env.ASSETS.fetch(request);
+    }
+
     // Mail worker RPC uses HMAC pairing auth, not the workbench password.
     if (path === '/api/mail-worker') {
       try {
@@ -455,6 +462,16 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
             <div class="full"><label>主旨</label><input id="m-subject" maxlength="80"></div>
             <div class="full"><label>英文正文（實際寄出）</label><textarea id="m-body" rows="22"></textarea></div>
             <div class="full"><label>中文全文（供審核，不會寄出）</label><textarea id="m-zh" rows="18"></textarea></div>
+            <div class="full" id="m-photo-box">
+              <label>久翔成品圖（只附久翔自己的加工照片）</label>
+              <div id="m-photo-preview" style="margin:8px 0"></div>
+              <div id="m-photo-reason" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <select id="m-photo-select" style="min-width:240px"></select>
+                <button class="btn btn-ghost" id="btn-mail-photo" type="button">更換照片</button>
+                <button class="btn btn-ghost" id="btn-mail-photo-remove" type="button">移除照片</button>
+              </div>
+            </div>
             <div class="full" id="m-validation" style="font-size:12px;color:#92400e"></div>
           </div>
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
@@ -990,11 +1007,37 @@ async function openMailItem(id){
     document.getElementById('m-subject').value=draft.subject||'';
     document.getElementById('m-body').value=draft.body_en||'';
     document.getElementById('m-zh').value=draft.body_zh||'';
+    renderMailPhoto(data);
     const validation=data.validation||{ok:true,issues:[]};
     const box=document.getElementById('m-validation');
     if(validation.ok){box.style.color='#166534';box.textContent=draft.body_en?'草稿符合開發信規格':'';}
     else{box.style.color='#92400e';box.innerHTML='規格檢查：<br>'+(validation.issues||[]).map(x=>'• '+esc(x)).join('<br>')}
     renderSendHistory(data.sends||[]);
+  }catch(e){toast(e.message)}
+}
+function renderMailPhoto(data){
+  const draft=(data&&data.draft)||{};
+  const photo=draft.photo||null;
+  const preview=document.getElementById('m-photo-preview');
+  const reason=document.getElementById('m-photo-reason');
+  const select=document.getElementById('m-photo-select');
+  const library=(data&&data.photo_library)||[];
+  select.innerHTML=library.map(item=>'<option value="'+attr(item.id)+'"'+(photo&&photo.id===item.id?' selected':'')+'>'+esc(item.title_zh||item.id)+'</option>').join('');
+  if(photo&&photo.url){
+    preview.innerHTML='<img src="'+attr(photo.url)+'" alt="'+attr(photo.title_zh||'久翔成品圖')+'" style="max-width:280px;border:1px solid var(--border);border-radius:8px;background:#fff">';
+    reason.textContent=draft.photo_reason||'';
+  }else{
+    preview.innerHTML='<div style="color:var(--muted);font-size:12px">這封信目前不附照片</div>';
+    reason.textContent='';
+  }
+}
+async function changeMailPhoto(remove){
+  if(!mailCur)return;
+  const photoId=remove?'':document.getElementById('m-photo-select').value;
+  try{
+    await api('PUT','/mail-workspace/'+encodeURIComponent(mailCur)+'/photo',{photo_id:photoId||null});
+    toast(remove?'已移除照片':'已更換照片');
+    await openMailItem(mailCur);
   }catch(e){toast(e.message)}
 }
 async function saveMailDraft(){
@@ -1078,6 +1121,8 @@ document.getElementById('btn-review-view').onclick=()=>setView('review');
 document.getElementById('btn-mail-view').onclick=()=>setView('mail');
 document.getElementById('mail-tabs').onclick=e=>{if(e.target.classList.contains('tab')){document.querySelectorAll('#mail-tabs .tab').forEach(t=>t.classList.remove('active'));e.target.classList.add('active');mailFilter=e.target.dataset.ms;loadMailWorkspace()}};
 document.getElementById('btn-mail-save').onclick=saveMailDraft;
+document.getElementById('btn-mail-photo').onclick=()=>changeMailPhoto(false);
+document.getElementById('btn-mail-photo-remove').onclick=()=>changeMailPhoto(true);
 document.getElementById('btn-mail-regen').onclick=regenMailDraft;
 document.getElementById('btn-mail-send').onclick=openSendConfirm;
 document.getElementById('btn-send-cancel').onclick=()=>document.getElementById('send-modal').classList.add('hidden');

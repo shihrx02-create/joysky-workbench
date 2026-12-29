@@ -3,7 +3,11 @@
  * Follows the 2026-12-29 user email spec. Never queues or sends mail.
  * Never overwrites an existing draft unless force=true.
  */
+import { selectWorkPhoto } from './work-photos.js';
+
 export const SUBJECT = 'Precision CNC Components | JoySky Precision – Taiwan';
+export const PHOTO_SENTENCE_EN = 'The attached photo shows a few examples of our machining work.';
+export const PHOTO_SENTENCE_ZH = '附圖展示我們加工過的例子。';
 export const MATERIALS = 'aluminum, brass, stainless steel, steel, and plastics';
 export const SIGNATURE = [
   'Best regards,',
@@ -128,6 +132,8 @@ function englishBody(contact, hello) {
     '',
     'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
     '',
+    PHOTO_SENTENCE_EN,
+    '',
     'If you have any parts for which you are exploring new suppliers, we would appreciate the chance to review your drawings and estimated quantities and provide a quotation.',
     '',
     SIGNATURE,
@@ -147,6 +153,8 @@ function chineseBody(contact, helloZh) {
     '我們加工鋁、黃銅、不鏽鋼、鋼與塑膠，並特別重視生產過程中尺寸與外觀的一致性。',
     '',
     '我們樂意支援貴公司後續專案，或作為現有零件的另一個供應來源。',
+    '',
+    PHOTO_SENTENCE_ZH,
     '',
     '若有正在尋找新供應商的零件，歡迎提供圖面與預估數量，讓我們有機會報價。',
     '',
@@ -199,7 +207,8 @@ function buildPrompt(prospect, contact) {
     '- Do not mention a 2009 export department.',
     '- Do not invent certifications, equipment lists, prices, lead times, or tolerances.',
     '- Do not assume the customer has a need.',
-    '- Do NOT include any photo sentence. No JoySky work photo is attached.',
+    '- A JoySky work photo will be attached. Include this sentence exactly once: ' + PHOTO_SENTENCE_EN,
+    '- Do not describe the photo beyond that sentence. Never use a customer product photo.',
     '- Subject must be exactly: ' + SUBJECT,
     '- End body_en with this signature block exactly once:\n' + SIGNATURE,
     '- Sign as Grace only. Do not add a second signature.',
@@ -225,11 +234,59 @@ function parseAiJson(raw) {
   try { return JSON.parse(match[0]); } catch { return null; }
 }
 
+export function draftHasPhoto(draft) {
+  return Boolean(draft && (draft.photo_id || draft.photo_filename));
+}
+
+export function insertPhotoSentence(body, sentence, anchors) {
+  const text = String(body || '').replace(/\r\n/g, '\n');
+  if (!sentence || text.includes(sentence)) return text;
+  for (const anchor of anchors) {
+    const index = text.indexOf(anchor);
+    if (index >= 0) {
+      const before = text.slice(0, index).replace(/\s+$/, '');
+      const after = text.slice(index);
+      return before + '\n\n' + sentence + '\n\n' + after;
+    }
+  }
+  const sign = text.search(/\nBest regards,/);
+  if (sign >= 0) return text.slice(0, sign).replace(/\s+$/, '') + '\n\n' + sentence + text.slice(sign);
+  return text.replace(/\s+$/, '') + '\n\n' + sentence + '\n';
+}
+
+export function stripPhotoSentence(body, sentence) {
+  return String(body || '').replace(/\r\n/g, '\n').split(sentence).join('').replace(/\n{3,}/g, '\n\n');
+}
+
+export function applyPhotoToDraft(draft, prospect, photoChoice) {
+  const choice = photoChoice === undefined ? selectWorkPhoto(prospect) : photoChoice;
+  const next = { ...draft };
+  if (choice && choice.photo) {
+    next.photo_id = choice.photo.id;
+    next.photo_filename = choice.photo.filename;
+    next.photo_reason = choice.reason_zh || '';
+    next.body_en = insertPhotoSentence(next.body_en, PHOTO_SENTENCE_EN, [
+      'If you have any parts for which you are exploring new suppliers',
+    ]);
+    next.body_zh = insertPhotoSentence(next.body_zh, PHOTO_SENTENCE_ZH, [
+      '若有正在尋找新供應商的零件',
+    ]);
+  } else {
+    next.photo_id = null;
+    next.photo_filename = null;
+    next.photo_reason = null;
+    next.body_en = stripPhotoSentence(next.body_en, PHOTO_SENTENCE_EN);
+    next.body_zh = stripPhotoSentence(next.body_zh, PHOTO_SENTENCE_ZH);
+  }
+  return next;
+}
+
 export function validateDraft(draft, contact) {
   const issues = [];
   const subject = String((draft && draft.subject) || '');
   const body = String((draft && (draft.body_en || draft.body)) || '').replace(/\r\n/g, '\n');
   const zh = String((draft && draft.body_zh) || '');
+  const hasPhoto = draftHasPhoto(draft);
   const first = (body.split('\n').find(line => line.trim()) || '').trim();
   if (!/^(Dear .+,|Dear Purchasing Team,|Hello,)$/.test(first)) {
     issues.push('開首稱呼不符合 Dear [確認姓名], / Dear Purchasing Team, / Hello,');
@@ -247,7 +304,14 @@ export function validateDraft(draft, contact) {
   if (!/drawings and estimated quantities/i.test(body)) {
     issues.push('英文正文應邀請提供圖面與預估數量');
   }
-  if (/attached photo shows|照片展示我們加工過的例子/i.test(body + '\n' + zh)) {
+  const photoMention = /attached photo shows|照片展示我們加工過的例子|附圖展示我們加工過的例子/i.test(body + '\n' + zh);
+  if (hasPhoto && !body.includes(PHOTO_SENTENCE_EN)) {
+    issues.push('已選擇久翔成品圖，英文正文應寫照片句子');
+  }
+  if (hasPhoto && zh && !zh.includes(PHOTO_SENTENCE_ZH) && !/照片展示我們加工過的例子/.test(zh)) {
+    issues.push('已選擇久翔成品圖，中文全文應寫照片句子');
+  }
+  if (!hasPhoto && photoMention) {
     issues.push('目前沒有久翔成品圖，不應寫照片句子');
   }
   const required = [
@@ -285,8 +349,9 @@ function sanitizeGenerated(parsed, prospect, contact) {
     body_zh: String(parsed.body_zh || '').trim() || chineseBody(contact, '您好！'),
     generated_by: 'ai',
   };
-  const check = validateDraft(draft, contact);
-  return check.ok ? draft : null;
+  const withPhoto = applyPhotoToDraft(draft, prospect);
+  const check = validateDraft(withPhoto, contact);
+  return check.ok ? withPhoto : null;
 }
 
 export async function generateDraftContent(env, prospect) {
@@ -295,11 +360,11 @@ export async function generateDraftContent(env, prospect) {
     return { error: '沒有可用的收件 Email，無法產生草稿。' };
   }
   if (env.JOYSKY_AI_STUB === 'ok') {
-    const draft = stubDraft(prospect, contact);
+    const draft = applyPhotoToDraft(stubDraft(prospect, contact), prospect);
     return { contact, ...draft, validation: validateDraft(draft, contact) };
   }
   if (env.JOYSKY_AI_STUB === 'fail' || !env.AI || typeof env.AI.run !== 'function') {
-    const draft = templateDraft(prospect, contact);
+    const draft = applyPhotoToDraft(templateDraft(prospect, contact), prospect);
     return { contact, ...draft, validation: validateDraft(draft, contact) };
   }
   try {
@@ -315,7 +380,7 @@ export async function generateDraftContent(env, prospect) {
   } catch {
     // Fall through to the deterministic template.
   }
-  const draft = templateDraft(prospect, contact);
+  const draft = applyPhotoToDraft(templateDraft(prospect, contact), prospect);
   return { contact, ...draft, validation: validateDraft(draft, contact) };
 }
 

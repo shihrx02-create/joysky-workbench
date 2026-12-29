@@ -2,7 +2,8 @@
  * Workbench mail drafts, send queue, and mail-worker RPC.
  * Protocol matches joysky-confirmed-mail: HMAC joysky-worker-v1 + access token.
  */
-import { generateDraftContent, restrictedReason, validateDraft, pickContact } from './draft.js';
+import { generateDraftContent, restrictedReason, validateDraft, pickContact, applyPhotoToDraft, insertPhotoSentence, PHOTO_SENTENCE_EN, PHOTO_SENTENCE_ZH } from './draft.js';
+import { WORK_PHOTOS, getWorkPhoto, publicWorkPhoto, selectWorkPhoto } from './work-photos.js';
 const MAIL_PATH = '/api/mail-worker';
 const SENDER = 'hebe@joy-sky.com.tw';
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -73,6 +74,9 @@ async function addMissingDraftColumns(db) {
     ['version', 'INTEGER DEFAULT 1'],
     ['generated_by', 'TEXT'],
     ['skip_reason', 'TEXT'],
+    ['photo_id', 'TEXT'],
+    ['photo_reason', 'TEXT'],
+    ['photo_filename', 'TEXT'],
   ];
   for (const [column, decl] of needed) {
     if (!have.has(column)) {
@@ -93,6 +97,11 @@ async function initMailSchema(db) {
       contact_email TEXT,
       recipient TEXT,
       version INTEGER DEFAULT 1,
+      generated_by TEXT,
+      skip_reason TEXT,
+      photo_id TEXT,
+      photo_reason TEXT,
+      photo_filename TEXT,
       updated_at TEXT
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS mail_jobs (
@@ -111,7 +120,9 @@ async function initMailSchema(db) {
       created_at TEXT NOT NULL,
       claimed_at TEXT,
       reported_at TEXT,
-      confirmed_at TEXT NOT NULL
+      confirmed_at TEXT NOT NULL,
+      photo_id TEXT,
+      photo_filename TEXT
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS mail_nonces (
       nonce TEXT PRIMARY KEY,
@@ -122,6 +133,17 @@ async function initMailSchema(db) {
     db.prepare('CREATE INDEX IF NOT EXISTS idx_mail_jobs_prospect ON mail_jobs(prospect_id, created_at)'),
   ]);
   await addMissingDraftColumns(db);
+  await addMissingJobColumns(db);
+}
+
+async function addMissingJobColumns(db) {
+  const { results } = await db.prepare('PRAGMA table_info(mail_jobs)').all();
+  const have = new Set((results || []).map(row => row.name));
+  for (const [column, decl] of [['photo_id', 'TEXT'], ['photo_filename', 'TEXT']]) {
+    if (!have.has(column)) {
+      await db.prepare('ALTER TABLE mail_jobs ADD COLUMN ' + column + ' ' + decl).run();
+    }
+  }
 }
 
 export async function ensureMailSchema(db) {
@@ -195,17 +217,25 @@ export async function handleDraftApi(request, env, prospectId) {
     const existing = await getDraft(env.DB, prospectId);
     const version = existing ? (Number(existing.version) || 1) + 1 : 1;
     const now = new Date().toISOString();
+    const photoId = body.photo_id === undefined ? (existing && existing.photo_id) : (body.photo_id || null);
+    const photo = photoId ? getWorkPhoto(photoId) : null;
+    if (photoId && !photo) return json({ error: '找不到這張久翔成品圖' }, 400);
     await env.DB.prepare(`
-      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, photos, contact_name, contact_email, recipient, version, generated_by, skip_reason, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, photos, contact_name, contact_email, recipient, version, generated_by, skip_reason, photo_id, photo_reason, photo_filename, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(prospect_id) DO UPDATE SET
         subject=excluded.subject, body_en=excluded.body_en, body_zh=excluded.body_zh,
         contact_name=excluded.contact_name, contact_email=excluded.contact_email,
         recipient=excluded.recipient, version=excluded.version, generated_by=excluded.generated_by,
-        skip_reason=excluded.skip_reason, updated_at=excluded.updated_at
+        skip_reason=excluded.skip_reason, photo_id=excluded.photo_id, photo_reason=excluded.photo_reason,
+        photo_filename=excluded.photo_filename, updated_at=excluded.updated_at
     `).bind(
       prospectId, subject, bodyEn, bodyZh, existing ? existing.photos : null,
-      body.contact_name || null, recipient || null, recipient || null, version, 'manual', null, now
+      body.contact_name || null, recipient || null, recipient || null, version, 'manual', null,
+      photo ? photo.id : null,
+      photo ? ((existing && existing.photo_id === photo.id && existing.photo_reason) || '手動選擇這張久翔成品圖。') : null,
+      photo ? photo.filename : null,
+      now
     ).run();
     const draft = await getDraft(env.DB, prospectId);
     return json({ draft, sends: (await listJobs(env.DB, prospectId)).map(publicJob) });
@@ -231,6 +261,10 @@ export async function handleSendApi(request, env, prospectId) {
   if (!validRecipient(recipient)) return json({ error: '收件者 Email 格式不正確' }, 400);
   if (!validSubject(subject)) return json({ error: '主旨不可空白、不可換行，且最多 200 字' }, 400);
   if (!validBody(mailBody)) return json({ error: '英文正文不可空白，且最多 20000 字' }, 400);
+  const photo = draft.photo_id ? getWorkPhoto(draft.photo_id) : null;
+  if (draft.photo_id && !photo) return json({ error: '草稿上的久翔成品圖已不存在' }, 400);
+  if (photo && !mailBody.includes(PHOTO_SENTENCE_EN)) return json({ error: '已選擇成品圖，英文正文需包含照片句子' }, 400);
+  if (!photo && /attached photo shows/i.test(mailBody)) return json({ error: '沒有附上久翔成品圖，英文正文不應寫照片句子' }, 400);
 
   const fingerprint = draftFingerprint(recipient, subject, mailBody);
   const { results: existing } = await env.DB.prepare(
@@ -261,15 +295,19 @@ export async function handleSendApi(request, env, prospectId) {
     version: 1,
     created_at: now,
     confirmed_at: now,
+    photo_id: photo ? photo.id : null,
+    photo_filename: photo ? photo.filename : null,
   };
   await env.DB.prepare(`
     INSERT INTO mail_jobs (
       id, prospect_id, draft_version, sender, recipient, subject, body, state, code,
-      claim_token, version, expires_at, created_at, claimed_at, reported_at, confirmed_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL, NULL, ?)
+      claim_token, version, expires_at, created_at, claimed_at, reported_at, confirmed_at,
+      photo_id, photo_filename
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, NULL, NULL, ?, ?, ?)
   `).bind(
     job.id, job.prospect_id, job.draft_version, job.sender, job.recipient, job.subject, job.body,
-    job.state, job.code, job.version, job.created_at, job.confirmed_at
+    job.state, job.code, job.version, job.created_at, job.confirmed_at,
+    job.photo_id, job.photo_filename
   ).run();
   return json({ ok: true, job: publicJob(job), sends: (await listJobs(env.DB, prospectId)).map(publicJob) }, 201);
 }
@@ -351,6 +389,13 @@ async function claimJob(db) {
       expires_at: row.expires_at,
       subject: row.subject,
       body: row.body,
+      // Extra fields are ignored by the currently deployed mail worker.
+      // The updated worker fetches the image with a separate attachment RPC.
+      attachment: row.photo_id ? {
+        photo_id: row.photo_id,
+        filename: row.photo_filename || (row.photo_id + '.jpg'),
+        content_type: 'image/jpeg',
+      } : null,
     },
   };
 }
@@ -398,6 +443,54 @@ async function reportJob(db, body) {
   });
 }
 
+const MAX_ATTACHMENT_BYTES = 300 * 1024;
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function readWorkPhotoBytes(env, filename) {
+  if (!env.ASSETS || typeof env.ASSETS.fetch !== 'function') return null;
+  const response = await env.ASSETS.fetch(new Request('https://assets.local/work-photos/' + filename));
+  if (!response.ok) return null;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.length < 4 || bytes.length > MAX_ATTACHMENT_BYTES) return null;
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  return bytes;
+}
+
+async function attachmentForClaim(env, body) {
+  const jobId = body && body.job_id;
+  const claimToken = body && body.claim_token;
+  if (!UUID_V4.test(jobId || '') || !HEX64.test(claimToken || '')) {
+    return json({ ok: false, error: 'INVALID_ATTACHMENT_REQUEST' }, 400);
+  }
+  const row = await env.DB.prepare('SELECT * FROM mail_jobs WHERE id = ?').bind(jobId).first();
+  if (!row || row.claim_token !== claimToken || row.state !== 'claimed') {
+    return json({ ok: false, error: 'CLAIM_MISMATCH' }, 409);
+  }
+  if (!row.photo_id) return json({ ok: true, attachment: null });
+  const photo = getWorkPhoto(row.photo_id);
+  if (!photo) return json({ ok: false, error: 'PHOTO_NOT_FOUND' }, 404);
+  const bytes = await readWorkPhotoBytes(env, photo.filename);
+  if (!bytes) return json({ ok: false, error: 'PHOTO_UNAVAILABLE' }, 503);
+  return json({
+    ok: true,
+    attachment: {
+      photo_id: photo.id,
+      filename: photo.filename,
+      content_type: 'image/jpeg',
+      bytes: bytes.length,
+      base64: bytesToBase64(bytes),
+    },
+  });
+}
+
 export async function handleMailWorkerRpc(request, env) {
   if (request.method !== 'POST') return json({ error: 'NOT_FOUND' }, 405);
   await ensureMailSchema(env.DB);
@@ -415,6 +508,9 @@ export async function handleMailWorkerRpc(request, env) {
   if (operation === 'claim') {
     if (!mailEnabled(env)) return json({ ok: true, job: null, mail_enabled: false });
     return json({ ok: true, ...(await claimJob(env.DB)) });
+  }
+  if (operation === 'attachment') {
+    return attachmentForClaim(env, body);
   }
   if (operation === 'report') {
     return reportJob(env.DB, body);
@@ -482,22 +578,26 @@ export async function maybeAutoDraft(env, prospectId, { force = false } = {}) {
   const version = again ? (Number(again.version) || 1) + 1 : 1;
   if (force && again) {
     await env.DB.prepare(`
-      UPDATE drafts SET subject=?, body_en=?, body_zh=?, contact_name=?, contact_email=?, recipient=?, version=?, generated_by=?, skip_reason=NULL, updated_at=?
+      UPDATE drafts SET subject=?, body_en=?, body_zh=?, contact_name=?, contact_email=?, recipient=?, version=?, generated_by=?, skip_reason=NULL, photo_id=?, photo_reason=?, photo_filename=?, updated_at=?
       WHERE prospect_id=?
     `).bind(
       generated.subject, generated.body_en, generated.body_zh || '',
       contact.name || null, contact.email || null, contact.email || null,
-      version, generated.generated_by, now, prospectId
+      version, generated.generated_by,
+      generated.photo_id || null, generated.photo_reason || null, generated.photo_filename || null,
+      now, prospectId
     ).run();
   } else {
     await env.DB.prepare(`
-      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, contact_name, contact_email, recipient, version, generated_by, skip_reason, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, contact_name, contact_email, recipient, version, generated_by, skip_reason, photo_id, photo_reason, photo_filename, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
       ON CONFLICT(prospect_id) DO NOTHING
     `).bind(
       prospectId, generated.subject, generated.body_en, generated.body_zh || '',
       contact.name || null, contact.email || null, contact.email || null,
-      version, generated.generated_by, now
+      version, generated.generated_by,
+      generated.photo_id || null, generated.photo_reason || null, generated.photo_filename || null,
+      now
     ).run();
   }
   return { draft: await getDraft(env.DB, prospectId), generated_by: generated.generated_by };
@@ -559,11 +659,21 @@ export async function handleMailWorkspaceApi(request, env, url) {
     const prospect = parseProspect(row);
     return json({
       prospect,
-      draft: draft || null,
+      draft: draft ? { ...draft, photo: publicWorkPhoto(getWorkPhoto(draft.photo_id)) } : null,
+      photo_library: WORK_PHOTOS.map(publicWorkPhoto),
       sends: jobs.map(publicJob),
       draft_status: workspaceStatus(draft, jobs[0] || null),
       validation: draft && draft.body_en ? validateDraft(draft, pickContact(prospect)) : { ok: true, issues: [] },
     });
+  }
+
+  if (path === '/api/mail-workspace/backfill-photos' && request.method === 'POST') {
+    return backfillDraftPhotos(env);
+  }
+
+  const photoMatch = path.match(/^\/api\/mail-workspace\/([^/]+)\/photo$/);
+  if (photoMatch && request.method === 'PUT') {
+    return updateDraftPhoto(env, decodeURIComponent(photoMatch[1]), await request.json());
   }
 
   const regenMatch = path.match(/^\/api\/mail-workspace\/([^/]+)\/regenerate$/);
@@ -577,4 +687,66 @@ export async function handleMailWorkspaceApi(request, env, url) {
   }
 
   return json({ error: 'Not found' }, 404);
+}
+
+async function updateDraftPhoto(env, prospectId, body) {
+  const row = await env.DB.prepare('SELECT * FROM prospects WHERE prospect_id = ?').bind(prospectId).first();
+  if (!row) return json({ error: 'Not found' }, 404);
+  const draft = await getDraft(env.DB, prospectId);
+  if (!draft || !draft.body_en) return json({ error: '請先產生草稿' }, 400);
+  const photoId = body && body.photo_id ? String(body.photo_id) : '';
+  const photo = photoId ? getWorkPhoto(photoId) : null;
+  if (photoId && !photo) return json({ error: '找不到這張久翔成品圖' }, 400);
+  const choice = photo ? { photo, reason_zh: '手動選擇「' + photo.title_zh + '」。' } : null;
+  const next = applyPhotoToDraft({ body_en: draft.body_en, body_zh: draft.body_zh }, row, choice);
+  const now = new Date().toISOString();
+  await env.DB.prepare(`
+    UPDATE drafts SET body_en=?, body_zh=?, photo_id=?, photo_reason=?, photo_filename=?, version=?, updated_at=?
+    WHERE prospect_id=?
+  `).bind(
+    next.body_en, next.body_zh || '', next.photo_id, next.photo_reason, next.photo_filename,
+    (Number(draft.version) || 1) + 1, now, prospectId
+  ).run();
+  const saved = await getDraft(env.DB, prospectId);
+  return json({ draft: { ...saved, photo: publicWorkPhoto(getWorkPhoto(saved.photo_id)) } });
+}
+
+async function backfillDraftPhotos(env) {
+  const { results } = await env.DB.prepare(`
+    SELECT d.prospect_id, d.body_en, d.body_zh, d.photo_id, d.skip_reason,
+           p.product_name, p.part_name, p.product_model, p.product_application_zh,
+           p.entry_point_zh, p.why_fit_zh, p.confirmed_material, p.industry, p.company_summary_zh, p.dedupe
+    FROM drafts d
+    JOIN prospects p ON p.prospect_id = d.prospect_id
+    WHERE p.review_status = 'approved'
+  `).all();
+  let updated = 0;
+  let skipped = 0;
+  for (const row of results || []) {
+    if (row.skip_reason || !row.body_en || row.photo_id) {
+      skipped += 1;
+      continue;
+    }
+    const prospect = parseProspect(row);
+    const choice = selectWorkPhoto(prospect);
+    if (!choice || !choice.photo) {
+      skipped += 1;
+      continue;
+    }
+    const bodyEn = insertPhotoSentence(row.body_en, PHOTO_SENTENCE_EN, [
+      'If you have any parts for which you are exploring new suppliers',
+    ]);
+    const bodyZh = insertPhotoSentence(row.body_zh || '', PHOTO_SENTENCE_ZH, [
+      '若有正在尋找新供應商的零件',
+    ]);
+    await env.DB.prepare(`
+      UPDATE drafts SET body_en=?, body_zh=?, photo_id=?, photo_reason=?, photo_filename=?, updated_at=?
+      WHERE prospect_id=? AND (photo_id IS NULL OR photo_id = '')
+    `).bind(
+      bodyEn, bodyZh, choice.photo.id, choice.reason_zh, choice.photo.filename,
+      new Date().toISOString(), row.prospect_id
+    ).run();
+    updated += 1;
+  }
+  return json({ ok: true, updated, skipped, total: (results || []).length });
 }

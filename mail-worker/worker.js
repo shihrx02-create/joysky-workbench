@@ -29,8 +29,34 @@ function base64(bytes) {
   return btoa(binary);
 }
 function wrappedBase64(value) { return base64(textEncoder.encode(value)).match(/.{1,76}/g)?.join('\r\n') ?? ''; }
+const MAX_ATTACHMENT_BYTES = 300 * 1024;
+function decodeBase64(value) {
+  const binary = atob(String(value || '').replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+function wrapBase64(value) {
+  return String(value || '').replace(/\s+/g, '').match(/.{1,76}/g)?.join('\r\n') ?? '';
+}
+export function validAttachment(attachment) {
+  if (!attachment) return true;
+  if (typeof attachment !== 'object') return false;
+  if (attachment.content_type !== 'image/jpeg') return false;
+  if (typeof attachment.filename !== 'string' || !/^[A-Za-z0-9._-]{1,80}\.jpg$/.test(attachment.filename)) return false;
+  if (typeof attachment.base64 !== 'string' || attachment.base64.length < 8 || attachment.base64.length > 420000) return false;
+  try {
+    const bytes = decodeBase64(attachment.base64);
+    if (bytes.length < 4 || bytes.length > MAX_ATTACHMENT_BYTES) return false;
+    if (Number.isSafeInteger(attachment.bytes) && attachment.bytes !== bytes.length) return false;
+    return bytes[0] === 0xff && bytes[1] === 0xd8;
+  } catch {
+    return false;
+  }
+}
 export function message(job, now = Date.now()) {
   if (!validJob(job, now)) fail('INVALID_OR_EXPIRED_JOB');
+  if (job.attachment && !validAttachment(job.attachment)) fail('INVALID_ATTACHMENT');
   // Keep each encoded-word below RFC 2047's 75-character limit, without splitting Unicode characters.
   const words = [];
   let chunk = '';
@@ -41,11 +67,30 @@ export function message(job, now = Date.now()) {
   if (chunk) words.push(chunk);
   const subject = words.map(word => `=?UTF-8?B?${base64(textEncoder.encode(word))}?=`).join('\r\n ');
   const normalizedBody = job.body.replace(/\r\n|\r|\n/g, '\r\n');
-  return [
+  const headers = [
     `From: <${SENDER}>`, `To: <${job.recipient}>`, `Subject: ${subject}`,
     `Date: ${new Date(now).toUTCString()}`, `Message-ID: <${job.id}@joy-sky.com.tw>`,
-    'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64', '', wrappedBase64(normalizedBody), '',
+    'MIME-Version: 1.0',
+  ];
+  if (!job.attachment) {
+    return [
+      ...headers, 'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: base64', '', wrappedBase64(normalizedBody), '',
+    ].join('\r\n');
+  }
+  const boundary = 'joysky_' + job.id.replace(/-/g, '');
+  return [
+    ...headers, `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64', '',
+    wrappedBase64(normalizedBody),
+    `--${boundary}`,
+    `Content-Type: image/jpeg; name="${job.attachment.filename}"`,
+    'Content-Transfer-Encoding: base64',
+    `Content-Disposition: attachment; filename="${job.attachment.filename}"`, '',
+    wrapBase64(job.attachment.base64),
+    `--${boundary}--`, '',
   ].join('\r\n');
 }
 async function bounded(promise, end) {
@@ -192,7 +237,7 @@ export async function signedRequest(operation, secret, cryptoApi, now = Date.now
     signal: AbortSignal.timeout(10000),
   });
 }
-async function rpc(operation, env, io) {
+async function rpc(operation, env, io, maxBytes = 131072) {
   const response = await io.fetch(await signedRequest(operation, env.JOYSKY_PAIRING_KEY, io.crypto, Date.now(), env.JOYSKY_SITE_ACCESS_TOKEN, platformUrl(env)));
   if (!response.ok) { await response.body?.cancel(); throw new Error(`PLATFORM_HTTP_${response.status}`); }
   const reader = response.body.getReader();
@@ -203,7 +248,7 @@ async function rpc(operation, env, io) {
       const part = await reader.read();
       if (part.done) break;
       size += part.value.length;
-      if (size > 131072) { await reader.cancel(); throw new Error('PLATFORM_RESPONSE_TOO_LARGE'); }
+      if (size > maxBytes) { await reader.cancel(); throw new Error('PLATFORM_RESPONSE_TOO_LARGE'); }
       chunks.push(part.value);
     }
   } finally { reader.releaseLock(); }
@@ -242,9 +287,22 @@ export async function runScheduled(env, io) {
   const job = claim?.job;
   // Without an authenticated job/claim identifier, fail closed and submit nothing.
   if (!job || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(job.id) || !/^[0-9a-f]{64}$/.test(job.claim_token)) return { state: 'unknown', code: 'INVALID_CLAIM_RESPONSE' };
-  const outcome = validJob(job) && job.sender === SENDER
-    ? await smtp(job, env.JOYSKY_SMTP_PASSWORD, io.connect, false)
-    : { state: 'failed', code: 'INVALID_OR_EXPIRED_JOB' };
+  let sendJob = job;
+  let attachmentError = null;
+  if (validJob(job) && job.sender === SENDER && job.attachment && job.attachment.photo_id) {
+    try {
+      const fetched = await rpc({ operation: 'attachment', job_id: job.id, claim_token: job.claim_token }, env, io, 600000);
+      if (!fetched || fetched.ok !== true || !validAttachment(fetched.attachment)) attachmentError = 'ATTACHMENT_UNAVAILABLE';
+      else sendJob = { ...job, attachment: fetched.attachment };
+    } catch {
+      attachmentError = 'ATTACHMENT_UNAVAILABLE';
+    }
+  }
+  const outcome = attachmentError
+    ? { state: 'failed', code: attachmentError }
+    : validJob(sendJob) && sendJob.sender === SENDER
+      ? await smtp(sendJob, env.JOYSKY_SMTP_PASSWORD, io.connect, false)
+      : { state: 'failed', code: 'INVALID_OR_EXPIRED_JOB' };
   const report = { operation: 'report', job_id: job.id, claim_token: job.claim_token, state: outcome.state, code: outcome.code };
   // Retry only the same idempotent result, never the SMTP transaction or claim.
   for (let attempt = 0; attempt < 3; attempt++) {

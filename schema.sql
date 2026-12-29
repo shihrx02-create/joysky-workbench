@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS drafts (
   contact_email TEXT,
   recipient TEXT,
   version INTEGER DEFAULT 1,
+  generated_by TEXT,
+  skip_reason TEXT,
+  photo_id TEXT,
+  photo_reason TEXT,
+  photo_filename TEXT,
   updated_at TEXT
 );
 
@@ -67,7 +72,9 @@ CREATE TABLE IF NOT EXISTS mail_jobs (
   created_at TEXT NOT NULL,
   claimed_at TEXT,
   reported_at TEXT,
-  confirmed_at TEXT NOT NULL
+  confirmed_at TEXT NOT NULL,
+  photo_id TEXT,
+  photo_filename TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_mail_jobs_state ON mail_jobs(state, created_at);
