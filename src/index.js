@@ -438,9 +438,9 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
   </div>
   <div class="filter-bar hidden" id="mail-filters">
     <div id="mail-tabs">
-      <button class="tab active" data-ms="all">全部</button>
+      <button class="tab" data-ms="all">全部</button>
       <button class="tab" data-ms="no_draft">尚無草稿</button>
-      <button class="tab" data-ms="drafted">已有草稿</button>
+      <button class="tab active" data-ms="drafted">已有草稿</button>
       <button class="tab" data-ms="queued">已排隊</button>
       <button class="tab" data-ms="sent">已寄出</button>
       <button class="tab" data-ms="failed">失敗</button>
@@ -464,7 +464,8 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
             <div class="full"><label>英文正文（實際寄出）</label><textarea id="m-body" rows="22"></textarea></div>
             <div class="full"><label>中文全文（供審核，不會寄出）</label><textarea id="m-zh" rows="18"></textarea></div>
             <div class="full" id="m-preview-box">
-              <label>寄出預覽（收件者看到的格式）</label>
+              <label id="m-preview-label">寄出預覽（收件者看到的格式）</label>
+              <div id="m-sent-meta" class="hidden" style="margin:8px 0;font-size:13px;color:var(--muted)"></div>
               <div id="m-preview" style="margin:8px 0;padding:14px;border:1px solid var(--border);border-radius:8px;background:#fff;font-family:Arial,Calibri,sans-serif;font-size:14px;line-height:1.5;color:#1f2933"></div>
               <div id="m-attach" style="font-size:12px;color:var(--muted)">附件：JoySky_Capabilities.pdf</div>
             </div>
@@ -711,7 +712,7 @@ function tryLogin(){
   if(!p)return;
   key=p;
   fetch(API+'/stats',{headers:{'X-Workbench-Key':p}}).then(r=>{
-    if(r.ok){sessionStorage.setItem('jk',p);document.getElementById('login').style.display='none';document.getElementById('app').classList.remove('hidden');document.getElementById('login-err').style.display='none';load()}
+    if(r.ok){sessionStorage.setItem('jk',p);document.getElementById('login').style.display='none';document.getElementById('app').classList.remove('hidden');document.getElementById('login-err').style.display='none';load();if(view==='mail')setView('mail')}
     else{document.getElementById('login-err').style.display='block';key=''}
   }).catch(()=>{document.getElementById('login-err').style.display='block';key=''});
 }
@@ -955,7 +956,10 @@ async function saveForm(){
   }catch(e){toast(e.message)}
 }
 
-let view='review', mailItems=[], mailCur=null, mailFilter='all', mailCurrent=null;
+let view='review', mailItems=[], mailCur=null, mailFilter='drafted', mailCurrent=null;
+function syncMailTabs(){
+  document.querySelectorAll('#mail-tabs .tab').forEach(tab=>tab.classList.toggle('active', tab.dataset.ms===mailFilter));
+}
 function setView(next){
   view=next;
   document.getElementById('review-filters').classList.toggle('hidden', view!=='review');
@@ -963,7 +967,10 @@ function setView(next){
   document.getElementById('mail-filters').classList.toggle('hidden', view!=='mail');
   document.getElementById('mail-main').classList.toggle('hidden', view!=='mail');
   document.getElementById('btn-add').classList.toggle('hidden', view!=='review');
-  if(view==='mail') loadMailWorkspace();
+  if(view==='mail'){
+    syncMailTabs();
+    loadMailWorkspace();
+  }
 }
 function renderSendHistory(sends){
   const el=document.getElementById('m-send-history');
@@ -986,6 +993,13 @@ async function loadMailWorkspace(){
     const data=await api('GET','/mail-workspace'+q);
     mailItems=data.items||[];
     renderMailList();
+    if(!mailItems.length){
+      clearMailDetail(mailFilter==='drafted'?'目前沒有待確認的草稿':'請選擇已通過的公司來檢查開發信');
+      return;
+    }
+    if(!mailCur || !mailItems.some(item=>item.prospect_id===mailCur)){
+      await openMailItem(mailItems[0].prospect_id);
+    }
   }catch(e){
     mailItems=[];
     el.innerHTML='<div style="padding:20px;color:#b91c1c;text-align:center">寄信工作區載入失敗：'+esc(e.message||'請稍後再試')+'</div>';
@@ -1070,26 +1084,78 @@ async function openMailItem(id){
     if(draft.skip_reason){skip.classList.remove('hidden');skip.textContent=draft.skip_reason}
     else{skip.classList.add('hidden');skip.textContent=''}
     const locked=Boolean(draft.skip_reason);
-    document.getElementById('btn-mail-save').disabled=locked;
-    document.getElementById('btn-mail-send').disabled=locked;
-    document.getElementById('btn-mail-regen').disabled=locked;
-    const blockedSend=(data.sends||[]).some(job=>['queued','claimed','sent','unknown'].includes(job.state));
-    document.getElementById('btn-mail-remove').disabled=blockedSend;
-    document.getElementById('m-recipient').value=draft.recipient||'';
-    document.getElementById('m-subject').value=draft.subject||'';
-    document.getElementById('m-body').value=draft.body_en||'';
+    const latest=(data.sends||[])[0]||null;
+    const actual=Boolean(latest&&['queued','claimed','sent','unknown'].includes(latest.state));
+    const frozen=locked||actual;
+    document.getElementById('btn-mail-save').disabled=frozen;
+    document.getElementById('btn-mail-send').disabled=frozen;
+    document.getElementById('btn-mail-regen').disabled=frozen;
+    document.getElementById('btn-mail-remove').disabled=actual;
+    document.getElementById('m-subject').readOnly=frozen;
+    document.getElementById('m-body').readOnly=frozen;
+    document.getElementById('m-zh').readOnly=frozen;
+    document.getElementById('m-recipient').value=actual?(latest.recipient||''):(draft.recipient||'');
+    document.getElementById('m-subject').value=actual?(latest.subject||''):(draft.subject||'');
+    document.getElementById('m-body').value=actual?(latest.body||''):(draft.body_en||'');
     document.getElementById('m-zh').value=draft.body_zh||'';
-    renderMailPreview(draft.body_en||'');
+    renderMailPreview(actual?(latest.body||''):(draft.body_en||''), actual?latest:null);
     const validation=data.validation||{ok:true,issues:[]};
     const box=document.getElementById('m-validation');
-    if(validation.ok){box.style.color='#166534';box.textContent=draft.body_en?'草稿符合開發信規格':'';}
+    if(actual){box.style.color='#166534';box.textContent='';}
+    else if(validation.ok){box.style.color='#166534';box.textContent=draft.body_en?'草稿符合開發信規格':'';}
     else{box.style.color='#92400e';box.innerHTML='規格檢查：<br>'+(validation.issues||[]).map(x=>'• '+esc(x)).join('<br>')}
     renderSendHistory(data.sends||[]);
   }catch(e){toast(e.message)}
 }
-function renderMailPreview(body){
+function formatTaipei(iso){
+  if(!iso)return '';
+  const d=new Date(iso);
+  if(isNaN(d.getTime()))return String(iso);
+  return new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(d)+'（台北）';
+}
+function jobSendFormat(job){
+  if(job&&job.send_format)return job.send_format;
+  const body=String((job&&job.body)||'');
+  if(body.includes('▶ Discover JoySky Precision in 48 seconds'))return 'html';
+  if(job&&job.photo_filename)return 'photo';
+  return 'plain';
+}
+function renderPlainMailBody(body, photoFilename){
+  const text=String(body||'').replace(/\\r\\n/g,'\\n').trim();
+  const blocks=text.split(/\\n{2,}/).map(part=>part.trim()).filter(Boolean);
+  let html=blocks.map(block=>'<p style="margin:0 0 14px">'+block.split('\\n').map(esc).join('<br>')+'</p>').join('');
+  if(photoFilename)html+='<p style="margin:18px 0"><img src="/work-photos/'+attr(photoFilename)+'" alt="'+attr(photoFilename)+'" style="display:block;width:100%;max-width:600px;height:auto;border:0"></p>';
+  return html;
+}
+function renderMailPreview(body, job){
   const preview=document.getElementById('m-preview');
+  const label=document.getElementById('m-preview-label');
+  const meta=document.getElementById('m-sent-meta');
+  const attach=document.getElementById('m-attach');
   if(!preview)return;
+  const actual=Boolean(job);
+  const format=actual?jobSendFormat(job):'html';
+  if(label)label.textContent=actual?'實際寄出內容':'寄出預覽（收件者看到的格式）';
+  if(meta){
+    if(actual){
+      const when=job.reported_at||job.confirmed_at||job.created_at||'';
+      const timeLabel=job.state==='sent'?'寄出時間':'確認時間';
+      meta.classList.remove('hidden');
+      meta.innerHTML='收件者：'+esc(job.recipient||'')+'<br>主旨：'+esc(job.subject||'')+'<br>'+timeLabel+'：'+esc(formatTaipei(when));
+    }else{
+      meta.classList.add('hidden');
+      meta.innerHTML='';
+    }
+  }
+  if(attach){
+    if(!actual||format==='html')attach.textContent='附件：JoySky_Capabilities.pdf';
+    else if(format==='photo')attach.textContent='附件：'+(job.photo_filename||'');
+    else attach.textContent='無附件';
+  }
+  if(actual && format!=='html'){
+    preview.innerHTML=renderPlainMailBody(body, format==='photo'?job.photo_filename:'')||'<div style="color:var(--muted);font-size:12px">尚無寄出內容</div>';
+    return;
+  }
   const text=String(body||'').replace(/\\r\\n/g,'\\n').trim();
   const signAt=text.search(/\\nBest regards,/);
   const main=signAt>=0?text.slice(0,signAt).trim():text;
@@ -1228,7 +1294,7 @@ document.getElementById('btn-save').onclick=saveForm;
 document.getElementById('btn-save-review').onclick=saveReview;
 document.getElementById('btn-review-view').onclick=()=>setView('review');
 document.getElementById('btn-mail-view').onclick=()=>setView('mail');
-document.getElementById('mail-tabs').onclick=e=>{if(e.target.classList.contains('tab')){document.querySelectorAll('#mail-tabs .tab').forEach(t=>t.classList.remove('active'));e.target.classList.add('active');mailFilter=e.target.dataset.ms;loadMailWorkspace()}};
+document.getElementById('mail-tabs').onclick=e=>{if(e.target.classList.contains('tab')){mailFilter=e.target.dataset.ms;syncMailTabs();loadMailWorkspace()}};
 document.getElementById('btn-mail-save').onclick=saveMailDraft;
 document.getElementById('btn-mail-regen').onclick=regenMailDraft;
 document.getElementById('btn-mail-send').onclick=openSendConfirm;
@@ -1243,7 +1309,7 @@ document.getElementById('btn-stats').onclick=async()=>{try{const s=await api('GE
 
 if(key){
   fetch(API+'/stats',{headers:{'X-Workbench-Key':key}}).then(r=>{
-    if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').classList.remove('hidden');load()}
+    if(r.ok){document.getElementById('login').style.display='none';document.getElementById('app').classList.remove('hidden');load();if(view==='mail')setView('mail')}
     else{sessionStorage.removeItem('jk');key=''}
   }).catch(()=>{sessionStorage.removeItem('jk');key=''});
 }
