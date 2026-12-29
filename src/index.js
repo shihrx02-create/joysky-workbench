@@ -7,6 +7,20 @@ const CORS = {
   'Access-Control-Allow-Headers': 'Content-Type, X-Workbench-Key',
 };
 
+const JSON_FIELDS = ['product_sources', 'photo_sources', 'scale', 'factory_footprint', 'contacts', 'dedupe'];
+const WRITABLE_FIELDS = [
+  'batch_date', 'original_batch_date', 'company_legal_name', 'trading_name',
+  'country', 'website', 'industry', 'company_summary_zh', 'product_name', 'product_model',
+  'product_application_zh', 'part_name', 'entry_point_zh', 'why_fit_zh', 'confirmed_material',
+  'unknowns', 'product_sources', 'photo_sources', 'scale', 'factory_footprint', 'contacts',
+  'dedupe', 'research_status', 'delivery_status', 'review_status', 'review_note',
+  'selected_product', 'selected_contact',
+];
+const SUMMARY_COLUMNS = [
+  'prospect_id', 'batch_date', 'company_legal_name', 'trading_name', 'country',
+  'website', 'product_name', 'part_name', 'review_status', 'last_updated',
+].join(', ');
+
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
@@ -15,7 +29,8 @@ function json(data, status = 200) {
 }
 
 function safeParse(str, fallback) {
-  if (!str) return fallback;
+  if (str == null || str === '') return fallback;
+  if (typeof str !== 'string') return str;
   try { return JSON.parse(str); } catch { return fallback; }
 }
 
@@ -32,6 +47,14 @@ function rowToProspect(row) {
   };
 }
 
+function encodeField(key, value) {
+  if (JSON_FIELDS.includes(key)) {
+    if (value === undefined) return null;
+    return JSON.stringify(value);
+  }
+  return value === undefined ? null : value;
+}
+
 function checkAuth(request, env) {
   const expected = env.WORKBENCH_PASSWORD;
   if (!expected) return false;
@@ -40,6 +63,69 @@ function checkAuth(request, env) {
   if (key === expected) return true;
   if (auth.startsWith('Bearer ') && auth.slice(7) === expected) return true;
   return false;
+}
+
+function prospectFilters(url) {
+  const status = url.searchParams.get('status');
+  const date = url.searchParams.get('date');
+  const q = url.searchParams.get('q');
+  let where = ' WHERE 1=1';
+  const params = [];
+  if (status && status !== 'all') { where += ' AND review_status = ?'; params.push(status); }
+  if (date) { where += ' AND batch_date = ?'; params.push(date); }
+  if (q) {
+    where += ' AND (company_legal_name LIKE ? OR trading_name LIKE ? OR country LIKE ? OR product_name LIKE ? OR part_name LIKE ?)';
+    const like = '%' + q + '%';
+    params.push(like, like, like, like, like);
+  }
+  return { where, params };
+}
+
+function parsePage(url) {
+  const rawLimit = parseInt(url.searchParams.get('limit') || '50', 10);
+  const rawOffset = parseInt(url.searchParams.get('offset') || '0', 10);
+  const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 200) : 50;
+  const offset = Number.isFinite(rawOffset) ? Math.max(rawOffset, 0) : 0;
+  return { limit, offset };
+}
+
+function mergeProspect(existing, body) {
+  const merged = { ...existing };
+  for (const key of WRITABLE_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(body, key)) merged[key] = body[key];
+  }
+  merged.prospect_id = existing.prospect_id;
+  merged.last_updated = new Date().toISOString();
+  return merged;
+}
+
+async function writeProspect(env, prospect) {
+  await env.DB.prepare(`
+    UPDATE prospects SET
+      batch_date=?, original_batch_date=?, company_legal_name=?, trading_name=?,
+      country=?, website=?, industry=?, company_summary_zh=?, product_name=?, product_model=?,
+      product_application_zh=?, part_name=?, entry_point_zh=?, why_fit_zh=?, confirmed_material=?,
+      unknowns=?, product_sources=?, photo_sources=?, scale=?, factory_footprint=?, contacts=?,
+      dedupe=?, research_status=?, delivery_status=?, review_status=?, review_note=?,
+      selected_product=?, selected_contact=?, last_updated=?
+    WHERE prospect_id=?
+  `).bind(
+    prospect.batch_date, prospect.original_batch_date, prospect.company_legal_name, prospect.trading_name || null,
+    prospect.country || null, prospect.website || null, prospect.industry || null, prospect.company_summary_zh || null,
+    prospect.product_name || null, prospect.product_model || null, prospect.product_application_zh || null,
+    prospect.part_name || null, prospect.entry_point_zh || null, prospect.why_fit_zh || null, prospect.confirmed_material || null,
+    prospect.unknowns || null,
+    encodeField('product_sources', prospect.product_sources || []),
+    encodeField('photo_sources', prospect.photo_sources || []),
+    encodeField('scale', prospect.scale == null ? null : prospect.scale),
+    encodeField('factory_footprint', prospect.factory_footprint || []),
+    encodeField('contacts', prospect.contacts || []),
+    encodeField('dedupe', prospect.dedupe || {}),
+    prospect.research_status || 'qualified', prospect.delivery_status || 'ready',
+    prospect.review_status || 'pending', prospect.review_note || null,
+    prospect.selected_product || null, prospect.selected_contact || null,
+    prospect.last_updated, prospect.prospect_id
+  ).run();
 }
 
 export default {
@@ -61,25 +147,22 @@ export default {
       }
       try {
         if (path === '/api/prospects' && request.method === 'GET') {
-          const status = url.searchParams.get('status');
-          const date = url.searchParams.get('date');
-          const q = url.searchParams.get('q');
-          let sql = 'SELECT * FROM prospects WHERE 1=1';
-          const params = [];
-          if (status && status !== 'all') { sql += ' AND review_status = ?'; params.push(status); }
-          if (date) { sql += ' AND batch_date = ?'; params.push(date); }
-          if (q) {
-            sql += ' AND (company_legal_name LIKE ? OR trading_name LIKE ? OR country LIKE ? OR product_name LIKE ? OR part_name LIKE ?)';
-            const like = '%' + q + '%';
-            params.push(like, like, like, like, like);
-          }
-          sql += ' ORDER BY batch_date DESC, last_updated DESC';
-          const { results } = await env.DB.prepare(sql).bind(...params).all();
-          return json(results.map(rowToProspect));
+          const { where, params } = prospectFilters(url);
+          const { limit, offset } = parsePage(url);
+          const countRow = await env.DB.prepare('SELECT COUNT(*) AS total FROM prospects' + where).bind(...params).first();
+          const { results } = await env.DB.prepare(
+            'SELECT ' + SUMMARY_COLUMNS + ' FROM prospects' + where + ' ORDER BY batch_date DESC, last_updated DESC LIMIT ? OFFSET ?'
+          ).bind(...params, limit, offset).all();
+          return json({
+            items: results || [],
+            total: countRow ? countRow.total : 0,
+            limit,
+            offset,
+          });
         }
 
         if (path.match(/^\/api\/prospects\/[^/]+$/) && request.method === 'GET') {
-          const id = path.split('/').pop();
+          const id = decodeURIComponent(path.split('/').pop());
           const row = await env.DB.prepare('SELECT * FROM prospects WHERE prospect_id = ?').bind(id).first();
           if (!row) return json({ error: 'Not found' }, 404);
           return json(rowToProspect(row));
@@ -116,36 +199,18 @@ export default {
         }
 
         if (path.match(/^\/api\/prospects\/[^/]+$/) && request.method === 'PUT') {
-          const id = path.split('/').pop();
+          const id = decodeURIComponent(path.split('/').pop());
           const body = await request.json();
-          body.prospect_id = id;
-          body.last_updated = new Date().toISOString();
-
-          await env.DB.prepare(`
-            UPDATE prospects SET
-              batch_date=?, original_batch_date=?, company_legal_name=?, trading_name=?,
-              country=?, website=?, industry=?, company_summary_zh=?, product_name=?, product_model=?,
-              product_application_zh=?, part_name=?, entry_point_zh=?, why_fit_zh=?, confirmed_material=?,
-              unknowns=?, product_sources=?, photo_sources=?, scale=?, factory_footprint=?, contacts=?,
-              dedupe=?, research_status=?, delivery_status=?, review_status=?, review_note=?, last_updated=?
-            WHERE prospect_id=?
-          `).bind(
-            body.batch_date, body.original_batch_date, body.company_legal_name, body.trading_name || null,
-            body.country || null, body.website || null, body.industry || null, body.company_summary_zh || null,
-            body.product_name || null, body.product_model || null, body.product_application_zh || null,
-            body.part_name || null, body.entry_point_zh || null, body.why_fit_zh || null, body.confirmed_material || null,
-            body.unknowns || null,
-            JSON.stringify(body.product_sources || []), JSON.stringify(body.photo_sources || []),
-            JSON.stringify(body.scale || null), JSON.stringify(body.factory_footprint || []),
-            JSON.stringify(body.contacts || []), JSON.stringify(body.dedupe || {}),
-            body.research_status || 'qualified', body.delivery_status || 'ready',
-            body.review_status || 'pending', body.review_note || null, body.last_updated, id
-          ).run();
-          return json(body);
+          const row = await env.DB.prepare('SELECT * FROM prospects WHERE prospect_id = ?').bind(id).first();
+          if (!row) return json({ error: 'Not found' }, 404);
+          const merged = mergeProspect(rowToProspect(row), body || {});
+          if (!merged.company_legal_name) return json({ error: 'company_legal_name is required' }, 400);
+          await writeProspect(env, merged);
+          return json(merged);
         }
 
         if (path.match(/^\/api\/prospects\/[^/]+$/) && request.method === 'DELETE') {
-          const id = path.split('/').pop();
+          const id = decodeURIComponent(path.split('/').pop());
           await env.DB.prepare('DELETE FROM prospects WHERE prospect_id = ?').bind(id).run();
           return json({ ok: true });
         }
@@ -227,6 +292,20 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
 .login-box{background:#fff;padding:32px;border-radius:12px;width:300px;text-align:center}
 .login-box input{width:100%;padding:10px;border:1px solid #e2e8f0;border-radius:8px;margin:12px 0}
 .toast{position:fixed;bottom:24px;right:24px;background:#0f172a;color:#fff;padding:12px 18px;border-radius:8px;z-index:200}
+.web-link{display:inline-block;margin-top:8px;color:var(--accent);word-break:break-all}
+.photo-grid{display:flex;flex-wrap:wrap;gap:10px}
+.photo-card{width:148px;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#f8fafc}
+.photo-card img{display:block;width:148px;height:110px;object-fit:cover;cursor:pointer;background:#e2e8f0}
+.photo-card .cap{padding:6px 8px;font-size:11px;color:var(--muted);line-height:1.35}
+.photo-card a{color:var(--accent);font-size:11px}
+.src-list{display:flex;flex-direction:column;gap:8px}
+.src-item{padding:6px 0;border-bottom:1px solid #f1f5f9}
+.src-item a{color:var(--accent);word-break:break-all}
+.src-item .claim{font-size:12px;color:var(--muted);margin-top:2px}
+.list-foot{padding:10px 8px 16px;text-align:center;color:var(--muted);font-size:12px}
+#lightbox{position:fixed;inset:0;background:rgba(15,23,42,.82);display:flex;align-items:center;justify-content:center;z-index:300;padding:24px}
+#lightbox img{max-width:92vw;max-height:82vh;border-radius:8px;background:#fff;cursor:pointer}
+#lightbox .lb-bar{position:absolute;top:16px;right:16px;display:flex;gap:8px}
 @media(max-width:800px){.main{grid-template-columns:1fr}.core{grid-template-columns:1fr}}
 </style>
 </head>
@@ -275,8 +354,10 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
             <h2 id="d-name" style="font-size:20px"></h2>
             <div style="font-size:13px;margin-top:4px">
               <span id="d-country" style="background:#e0f2fe;color:#0369a1;padding:2px 8px;border-radius:4px;font-size:12px"></span>
-              <a id="d-web" href="#" target="_blank" style="margin-left:8px;color:var(--accent)"></a>
               <span id="d-scale" style="margin-left:8px;color:var(--muted)"></span>
+            </div>
+            <div>
+              <a id="d-web" class="web-link" href="#" target="_blank" rel="noopener noreferrer"></a>
             </div>
           </div>
           <div style="display:flex;gap:8px;align-items:center">
@@ -295,6 +376,8 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
           <div class="block"><label>主要產品及用途</label><p id="d-product"></p></div>
           <div class="block hi"><label>久翔可切入的零件</label><p id="d-entry"></p></div>
         </div>
+        <div class="section"><div class="section-title">產品照片</div><div id="d-photos"></div></div>
+        <div class="section"><div class="section-title">產品來源</div><div id="d-sources"></div></div>
         <div class="section"><div class="section-title">聯絡窗口</div><div id="d-contacts"></div></div>
         <div class="section">
           <div class="section-title">Grace 審核備註</div>
@@ -317,7 +400,11 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
         <select id="f-country"><option value="">選擇</option>
           <option>United States</option><option>Australia</option><option>United Kingdom</option>
           <option>Germany</option><option>Switzerland</option><option>Canada</option>
-          <option>Sweden</option><option>Netherlands</option><option>France</option><option>Italy</option><option>Other</option>
+          <option>Sweden</option><option>Netherlands</option><option>France</option><option>Italy</option>
+          <option>美國</option><option>德國</option><option>英國</option><option>瑞士</option>
+          <option>加拿大</option><option>瑞典</option><option>荷蘭</option><option>法國</option>
+          <option>義大利</option><option>芬蘭</option><option>丹麥</option><option>挪威</option>
+          <option>澳洲</option><option>Other</option>
         </select>
       </div>
       <div class="form-group full"><label>官網 *</label><input id="f-web" placeholder="https://"></div>
@@ -339,16 +426,142 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
     </div>
   </div>
 </div>
+<div id="lightbox" class="hidden">
+  <div class="lb-bar">
+    <a id="lightbox-open" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">開原圖</a>
+    <button class="btn btn-ghost" id="lightbox-close" style="background:#fff">關閉</button>
+  </div>
+  <img id="lightbox-img" alt="">
+</div>
 <div id="toast" class="toast hidden"></div>
 
 <script>
 const API='/api';
+const PAGE_SIZE=50;
 let key=sessionStorage.getItem('jk')||'';
-let list=[], cur=null, filter={s:'all',date:'',q:''};
+let list=[], cur=null, current=null, filter={s:'all',date:'',q:''};
+let total=0, offset=0, loading=false, loadSeq=0, searchTimer=null;
+let formPhotoSnapshot='';
+let formScaleSnapshot='';
 
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.remove('hidden');setTimeout(()=>t.classList.add('hidden'),2500)}
 function today(){return new Date().toISOString().slice(0,10)}
-function esc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function attr(s){return esc(s).replace(/"/g,'&quot;')}
+function asArray(v){
+  if(!v)return [];
+  if(Array.isArray(v))return v;
+  if(typeof v==='string'){
+    try{const p=JSON.parse(v);return Array.isArray(p)?p:[v]}catch(e){return v.trim()?[v]:[]}
+  }
+  if(typeof v==='object')return [v];
+  return [];
+}
+function isHttp(u){return /^https?:\\/\\//i.test(String(u||''))}
+function websiteHref(w){
+  w=String(w||'').trim();
+  if(!w)return '';
+  if(isHttp(w))return w;
+  return 'https://'+w.replace(/^\\/\\//,'');
+}
+function isImageUrl(u){
+  u=String(u||'').trim();
+  if(!u)return false;
+  if(u.indexOf('data:image')===0)return true;
+  if(!isHttp(u))return false;
+  const low=u.toLowerCase();
+  if(/\\.(png|jpe?g|gif|webp|svg|bmp|avif)(\\?|#|$)/.test(low))return true;
+  if(/wp-content\\/uploads\\/|wixstatic\\.com|i0\\.wp\\.com|imgix|cloudinary|\\/images\\/|\\/image\\//.test(low) && !/\\.pdf(\\?|#|$)/.test(low) && !/\\.html?(\\?|#|$)/.test(low))return true;
+  return false;
+}
+function itemUrls(item){
+  if(typeof item==='string')return [item];
+  if(!item||typeof item!=='object')return [];
+  return [item.sourceImage,item.sourceImageUrl,item.originalUrl,item.preview,item.src,item.url,item.source,item.sourcePage,item.productSource,item.href].filter(Boolean);
+}
+function imageFromItem(item){
+  const urls=itemUrls(item);
+  for(let i=0;i<urls.length;i++){if(isImageUrl(urls[i]))return urls[i]}
+  return '';
+}
+function pageFromItem(item){
+  if(typeof item==='string')return isHttp(item)?item:'';
+  if(!item||typeof item!=='object')return '';
+  const keys=['url','source','sourcePage','productSource','href','sourceImage'];
+  for(let i=0;i<keys.length;i++){
+    const v=item[keys[i]];
+    if(isHttp(v))return v;
+  }
+  return '';
+}
+function captionFromItem(item){
+  if(!item||typeof item==='string')return '';
+  return item.caption||item.alt||item.label||item.kindLabel||item.kind||item.thumbnailLabel||'';
+}
+function legacyRecord(p){
+  const dedupe=p&&p.dedupe||{};
+  const legacy=dedupe.legacy_import||{};
+  return legacy.record||{};
+}
+function collectPhotoItems(p){
+  const rec=legacyRecord(p);
+  const photos=asArray(p.photo_sources);
+  const gallery=asArray((rec.backupGalleryReference||{}).images);
+  const visual=asArray((rec.productVisualLinks||{}).sources);
+  const items=[];
+  const seen={};
+  function add(item){
+    const img=imageFromItem(item);
+    const page=pageFromItem(item);
+    const key=(img||'')+'|'+(page||'')+'|'+(typeof item==='string'?item:JSON.stringify(item).slice(0,180));
+    if(seen[key])return;
+    seen[key]=1;
+    items.push(item);
+  }
+  photos.forEach(add);
+  if(!photos.some(imageFromItem))gallery.forEach(add);
+  if(!items.some(imageFromItem))visual.forEach(add);
+  if(!items.some(imageFromItem)){
+    asArray(p.product_sources).forEach(src=>{
+      if(imageFromItem(src) || (src&&src.imageUrl)) add(typeof src==='object'?Object.assign({url:src.imageUrl||src.url}, src):src);
+    });
+  }
+  return items;
+}
+function sourceEntries(list){
+  return asArray(list).map(item=>{
+    if(typeof item==='string')return {url:item, claim:''};
+    if(!item||typeof item!=='object')return null;
+    const url=item.url||item.source||item.href||item.sourcePage||item.productSource||'';
+    return {url:url, claim:item.claim||item.label||item.qualification||item.title||''};
+  }).filter(x=>x && x.url);
+}
+function scaleText(scale){
+  if(!scale)return '';
+  if(typeof scale==='string')return scale;
+  let sc='';
+  if(scale.revenue)sc=scale.revenue+' '+(scale.currency||'')+' ('+(scale.year||'')+')';
+  if(scale.headcount)sc+=(sc?' / ':'')+'HC '+scale.headcount;
+  if(!sc && scale.original_employees){
+    const e=scale.original_employees;
+    if(e.range&&e.range.length)sc='員工 '+e.range.join('-');
+    else if(e.minimum!=null)sc='員工 '+e.minimum+(e.maximum&&e.maximum!==e.minimum?'-'+e.maximum:'');
+  }
+  if(!sc && scale.source)sc=scale.source;
+  return sc;
+}
+function formScaleValue(scale){
+  if(!scale)return '';
+  if(typeof scale==='string')return scale;
+  const joined=[scale.revenue,scale.currency,scale.year,scale.headcount,scale.source].filter(Boolean).join(' / ');
+  return joined || scaleText(scale);
+}
+function formPhotoValue(p){
+  return collectPhotoItems(p).map(item=>{
+    if(typeof item==='string')return item;
+    return imageFromItem(item)||pageFromItem(item)||item.src||item.url||'';
+  }).filter(Boolean).join('\\n');
+}
 
 async function api(method,path,body){
   const o={method,headers:{'Content-Type':'application/json','X-Workbench-Key':key}};
@@ -369,45 +582,137 @@ function tryLogin(){
   }).catch(()=>{document.getElementById('login-err').style.display='block';key=''});
 }
 
-async function load(){
+function listQuery(nextOffset){
+  let q='?limit='+PAGE_SIZE+'&offset='+nextOffset;
+  if(filter.s!=='all')q+='&status='+encodeURIComponent(filter.s);
+  if(filter.date)q+='&date='+encodeURIComponent(filter.date);
+  if(filter.q)q+='&q='+encodeURIComponent(filter.q);
+  return q;
+}
+
+async function load(reset){
+  if(reset===false && loading)return;
+  const seq=++loadSeq;
+  if(reset!==false){offset=0;list=[]}
+  loading=true;
   try{
-    let q='?';
-    if(filter.s!=='all')q+='status='+encodeURIComponent(filter.s)+'&';
-    if(filter.date)q+='date='+encodeURIComponent(filter.date)+'&';
-    if(filter.q)q+='q='+encodeURIComponent(filter.q)+'&';
-    list=await api('GET','/prospects'+q);
+    const data=await api('GET','/prospects'+listQuery(offset));
+    if(seq!==loadSeq)return;
+    const items=Array.isArray(data)?data:(data.items||[]);
+    total=Array.isArray(data)?items.length:(data.total||items.length);
+    list=reset===false?list.concat(items):items;
+    offset=list.length;
     renderList();
-  }catch(e){toast(e.message)}
+  }catch(e){if(seq===loadSeq)toast(e.message)}
+  if(seq===loadSeq)loading=false;
 }
 
 function renderList(){
   const el=document.getElementById('list');
   if(!list.length){el.innerHTML='<div style="padding:20px;color:#94a3b8;text-align:center">尚無公司</div>';return}
-  el.innerHTML=list.map(p=>'<div class="card '+(p.prospect_id===cur?'active':'')+'" data-id="'+p.prospect_id+'"><div class="card-name">'+esc(p.company_legal_name||'未命名')+'</div><div class="card-meta">'+esc(p.country||'')+' <span class="badge st-'+(p.review_status||'pending')+'">'+(p.review_status||'pending')+'</span></div><div class="card-meta">'+esc(p.part_name||p.product_name||'')+'</div></div>').join('');
+  el.innerHTML=list.map(p=>'<div class="card '+(p.prospect_id===cur?'active':'')+'" data-id="'+attr(p.prospect_id)+'"><div class="card-name">'+esc(p.company_legal_name||'未命名')+'</div><div class="card-meta">'+esc(p.country||'')+' <span class="badge st-'+(p.review_status||'pending')+'">'+(p.review_status||'pending')+'</span></div><div class="card-meta">'+esc(p.part_name||p.product_name||'')+'</div></div>').join('')
+    +'<div class="list-foot">已顯示 '+list.length+' / '+total+(list.length<total?'<div style="margin-top:8px"><button class="btn btn-ghost" id="btn-more">載入更多</button></div>':'')+'</div>';
   el.querySelectorAll('.card').forEach(c=>c.onclick=()=>select(c.dataset.id));
+  const more=document.getElementById('btn-more');
+  if(more)more.onclick=()=>load(false);
 }
 
-function select(id){
-  cur=id;
-  renderList();
-  const p=list.find(x=>x.prospect_id===id);
-  if(!p){document.getElementById('empty').classList.remove('hidden');document.getElementById('detail-content').classList.add('hidden');return}
+function renderPhotos(p){
+  const items=collectPhotoItems(p);
+  const el=document.getElementById('d-photos');
+  if(!items.length){el.innerHTML='<span style="color:#94a3b8">尚無產品照片</span>';return}
+  el.innerHTML='<div class="photo-grid">'+items.map((item,i)=>{
+    const img=imageFromItem(item);
+    const page=pageFromItem(item);
+    const cap=captionFromItem(item);
+    let html='<div class="photo-card">';
+    if(img){
+      html+='<img src="'+attr(img)+'" alt="'+attr(cap||'產品照片')+'" data-full="'+attr(img)+'" data-page="'+attr(page||img)+'">';
+    }else{
+      html+='<div class="cap" style="min-height:110px;display:flex;align-items:center">此筆僅有來源頁，沒有可直接顯示的圖檔</div>';
+    }
+    html+='<div class="cap">'+(cap?esc(cap)+'<br>':'');
+    if(page)html+='<a href="'+attr(page)+'" target="_blank" rel="noopener noreferrer">開啟來源</a>';
+    else if(img)html+='<a href="'+attr(img)+'" target="_blank" rel="noopener noreferrer">開原圖</a>';
+    html+='</div></div>';
+    return html;
+  }).join('')+'</div>';
+  el.querySelectorAll('img').forEach(img=>{
+    img.onerror=()=>{img.style.display='none'};
+    img.onclick=()=>openLightbox(img.dataset.full, img.dataset.page||img.dataset.full);
+  });
+}
+
+function renderSources(p){
+  const rec=legacyRecord(p);
+  const entries=sourceEntries(p.product_sources);
+  asArray((rec.productVisualLinks||{}).sources).forEach(item=>{
+    const url=pageFromItem(item)||imageFromItem(item);
+    if(url && !entries.some(e=>e.url===url)) entries.push({url:url, claim:captionFromItem(item)});
+  });
+  const el=document.getElementById('d-sources');
+  if(!entries.length){el.innerHTML='<span style="color:#94a3b8">尚無產品來源</span>';return}
+  el.innerHTML='<div class="src-list">'+entries.map(e=>'<div class="src-item"><a href="'+attr(e.url)+'" target="_blank" rel="noopener noreferrer">'+esc(e.url)+'</a>'+(e.claim?'<div class="claim">'+esc(e.claim)+'</div>':'')+'</div>').join('')+'</div>';
+}
+
+function openLightbox(src, page){
+  const box=document.getElementById('lightbox');
+  const img=document.getElementById('lightbox-img');
+  const open=document.getElementById('lightbox-open');
+  img.src=src;
+  img.onclick=()=>window.open(page||src,'_blank','noopener');
+  open.href=page||src;
+  box.classList.remove('hidden');
+}
+function closeLightbox(){document.getElementById('lightbox').classList.add('hidden');document.getElementById('lightbox-img').src=''}
+
+function fillDetail(p){
+  current=p;
   document.getElementById('empty').classList.add('hidden');
   document.getElementById('detail-content').classList.remove('hidden');
   document.getElementById('d-name').textContent=p.company_legal_name||'';
   document.getElementById('d-country').textContent=p.country||'';
   const w=document.getElementById('d-web');
-  w.href=p.website||'#';w.textContent=p.website?'官網':'';
-  let sc='';
-  if(p.scale){if(p.scale.revenue)sc=p.scale.revenue+' '+(p.scale.currency||'')+' ('+(p.scale.year||'')+')';if(p.scale.headcount)sc+=(sc?' / ':'')+'HC '+p.scale.headcount}
-  document.getElementById('d-scale').textContent=sc||'';
+  const href=websiteHref(p.website);
+  if(href){w.href=href;w.textContent=p.website;w.classList.remove('hidden')}
+  else{w.removeAttribute('href');w.textContent='';}
+  document.getElementById('d-scale').textContent=scaleText(p.scale)||'';
   document.getElementById('d-summary').textContent=p.company_summary_zh||'-';
   document.getElementById('d-product').textContent=(p.product_name||'')+(p.product_application_zh?' - '+p.product_application_zh:'');
   document.getElementById('d-entry').textContent=(p.part_name?p.part_name+': ':'')+(p.entry_point_zh||'-');
   document.getElementById('d-status').value=p.review_status||'pending';
   document.getElementById('d-note').value=p.review_note||'';
-  const cs=p.contacts||[];
-  document.getElementById('d-contacts').innerHTML=cs.length?cs.map(c=>'<div style="padding:6px 0;border-bottom:1px solid #f1f5f9"><b>'+esc(c.name)+'</b> <span style="color:#64748b">'+esc(c.title)+'</span><br><a href="mailto:'+esc(c.email)+'" style="color:var(--accent)">'+esc(c.email)+'</a></div>').join(''):'<span style="color:#94a3b8">尚無窗口</span>';
+  renderPhotos(p);
+  renderSources(p);
+  const cs=asArray(p.contacts);
+  document.getElementById('d-contacts').innerHTML=cs.length?cs.map(c=>'<div style="padding:6px 0;border-bottom:1px solid #f1f5f9"><b>'+esc(c.name)+'</b> <span style="color:#64748b">'+esc(c.title||c.role)+'</span><br><a href="mailto:'+attr(c.email)+'" style="color:var(--accent)">'+esc(c.email)+'</a></div>').join(''):'<span style="color:#94a3b8">尚無窗口</span>';
+}
+
+async function select(id){
+  cur=id;
+  renderList();
+  document.getElementById('empty').classList.add('hidden');
+  document.getElementById('detail-content').classList.remove('hidden');
+  document.getElementById('d-name').textContent='載入中…';
+  try{
+    const p=await api('GET','/prospects/'+encodeURIComponent(id));
+    if(cur!==id)return;
+    fillDetail(p);
+  }catch(e){
+    toast(e.message);
+    document.getElementById('empty').classList.remove('hidden');
+    document.getElementById('detail-content').classList.add('hidden');
+  }
+}
+
+function ensureCountryOption(value){
+  const sel=document.getElementById('f-country');
+  if(!value)return;
+  if(![...sel.options].some(o=>o.value===value||o.textContent===value)){
+    const opt=document.createElement('option');
+    opt.value=value;opt.textContent=value;sel.appendChild(opt);
+  }
+  sel.value=value;
 }
 
 function openForm(edit){
@@ -428,25 +733,50 @@ function openForm(edit){
   document.getElementById('f-scale').value='';
   document.getElementById('f-photos').value='';
   document.getElementById('modal').dataset.edit=edit||'';
+  formPhotoSnapshot='';
+  formScaleSnapshot='';
   if(edit){
-    const p=list.find(x=>x.prospect_id===edit);
-    if(!p)return;
+    const p=current&&current.prospect_id===edit?current:null;
+    if(!p){toast('請先開啟公司資料');return}
     document.getElementById('f-legal').value=p.company_legal_name||'';
-    document.getElementById('f-country').value=p.country||'';
+    ensureCountryOption(p.country||'');
     document.getElementById('f-web').value=p.website||'';
     document.getElementById('f-summary').value=p.company_summary_zh||'';
     document.getElementById('f-product').value=p.product_name||'';
     document.getElementById('f-part').value=p.part_name||'';
     document.getElementById('f-app').value=p.product_application_zh||'';
     document.getElementById('f-entry').value=p.entry_point_zh||'';
-    const c=(p.contacts||[])[0]||{};
+    const c=asArray(p.contacts)[0]||{};
     document.getElementById('f-cname').value=c.name||'';
-    document.getElementById('f-ctitle').value=c.title||'';
+    document.getElementById('f-ctitle').value=c.title||c.role||'';
     document.getElementById('f-cemail').value=c.email||'';
     document.getElementById('f-date').value=p.batch_date||today();
-    if(p.scale)document.getElementById('f-scale').value=[p.scale.revenue,p.scale.currency,p.scale.year,p.scale.headcount,p.scale.source].filter(Boolean).join(' / ');
-    document.getElementById('f-photos').value=(p.photo_sources||[]).map(x=>typeof x==='string'?x:x.url).join('\\n');
+    formScaleSnapshot=formScaleValue(p.scale);
+    document.getElementById('f-scale').value=formScaleSnapshot;
+    formPhotoSnapshot=formPhotoValue(p);
+    document.getElementById('f-photos').value=formPhotoSnapshot;
   }
+}
+
+function mergeEditedContacts(existing, name, title, email){
+  const contacts=asArray(existing).map(c=>typeof c==='object'&&c?Object.assign({},c):{name:String(c||'')});
+  if(!contacts.length)contacts.push({});
+  contacts[0]=Object.assign({}, contacts[0], {name:name, title:title, email:email});
+  if(contacts[0].role && contacts[0].role===contacts[0].title)contacts[0].role=title;
+  return contacts;
+}
+
+function mergeEditedPhotos(existing, lines){
+  const prev=asArray(existing);
+  const unused=prev.slice();
+  return lines.map(line=>{
+    const idx=unused.findIndex(item=>{
+      if(typeof item==='string')return item===line;
+      return imageFromItem(item)===line || pageFromItem(item)===line || item.src===line || item.url===line;
+    });
+    if(idx>=0){const keep=unused[idx];unused.splice(idx,1);return keep}
+    return {url:line};
+  });
 }
 
 async function saveForm(){
@@ -454,8 +784,8 @@ async function saveForm(){
   const legal=document.getElementById('f-legal').value.trim();
   if(!legal){toast('請填寫法律名稱');return}
   const photos=document.getElementById('f-photos').value.split('\\n').map(s=>s.trim()).filter(Boolean);
+  const scaleValue=document.getElementById('f-scale').value.trim();
   const data={
-    prospect_id:edit||undefined,
     batch_date:document.getElementById('f-date').value||today(),
     company_legal_name:legal,
     country:document.getElementById('f-country').value,
@@ -464,29 +794,44 @@ async function saveForm(){
     product_name:document.getElementById('f-product').value.trim(),
     part_name:document.getElementById('f-part').value.trim(),
     product_application_zh:document.getElementById('f-app').value.trim(),
-    entry_point_zh:document.getElementById('f-entry').value.trim(),
-    contacts:[{name:document.getElementById('f-cname').value.trim(),title:document.getElementById('f-ctitle').value.trim(),email:document.getElementById('f-cemail').value.trim(),priority:1}],
-    photo_sources:photos.map(u=>({url:u})),
-    scale:{source:document.getElementById('f-scale').value.trim()||null},
-    review_status:edit?(list.find(x=>x.prospect_id===edit)||{}).review_status||'pending':'pending',
-    review_note:edit?(list.find(x=>x.prospect_id===edit)||{}).review_note||'':''
+    entry_point_zh:document.getElementById('f-entry').value.trim()
   };
   try{
-    if(edit)await api('PUT','/prospects/'+edit,data);
-    else await api('POST','/prospects',data);
+    if(edit){
+      const p=current&&current.prospect_id===edit?current:await api('GET','/prospects/'+encodeURIComponent(edit));
+      data.contacts=mergeEditedContacts(p.contacts, document.getElementById('f-cname').value.trim(), document.getElementById('f-ctitle').value.trim(), document.getElementById('f-cemail').value.trim());
+      if(document.getElementById('f-photos').value!==formPhotoSnapshot)data.photo_sources=mergeEditedPhotos(p.photo_sources, photos);
+      if(scaleValue!==formScaleSnapshot){
+        if(p.scale && typeof p.scale==='object') data.scale=Object.assign({}, p.scale, {source:scaleValue||null});
+        else data.scale={source:scaleValue||null};
+      }
+      await api('PUT','/prospects/'+edit,data);
+    }else{
+      data.contacts=[{name:document.getElementById('f-cname').value.trim(),title:document.getElementById('f-ctitle').value.trim(),email:document.getElementById('f-cemail').value.trim(),priority:1}];
+      data.photo_sources=photos.map(u=>({url:u}));
+      data.scale={source:scaleValue||null};
+      data.review_status='pending';
+      data.review_note='';
+      await api('POST','/prospects',data);
+    }
     document.getElementById('modal').classList.add('hidden');
     await load();
+    if(edit)await select(edit);
     toast('已儲存');
   }catch(e){toast(e.message)}
 }
 
 async function saveReview(){
   if(!cur)return;
-  const p=list.find(x=>x.prospect_id===cur);
-  if(!p)return;
-  p.review_status=document.getElementById('d-status').value;
-  p.review_note=document.getElementById('d-note').value;
-  try{await api('PUT','/prospects/'+cur,p);await load();toast('已儲存審核')}catch(e){toast(e.message)}
+  try{
+    await api('PUT','/prospects/'+cur,{
+      review_status:document.getElementById('d-status').value,
+      review_note:document.getElementById('d-note').value
+    });
+    await load();
+    await select(cur);
+    toast('已儲存審核');
+  }catch(e){toast(e.message)}
 }
 
 document.getElementById('btn-login').onclick=tryLogin;
@@ -494,12 +839,14 @@ document.getElementById('pwd').onkeydown=e=>{if(e.key==='Enter')tryLogin()};
 document.getElementById('tabs').onclick=e=>{if(e.target.classList.contains('tab')){document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));e.target.classList.add('active');filter.s=e.target.dataset.s;load()}};
 document.getElementById('filter-date').onchange=e=>{filter.date=e.target.value;load()};
 document.getElementById('btn-today').onclick=()=>{document.getElementById('filter-date').value=today();filter.date=today();load()};
-document.getElementById('search').oninput=e=>{filter.q=e.target.value;load()};
+document.getElementById('search').oninput=e=>{filter.q=e.target.value;clearTimeout(searchTimer);searchTimer=setTimeout(()=>load(),250)};
 document.getElementById('btn-add').onclick=()=>openForm();
 document.getElementById('btn-edit').onclick=()=>openForm(cur);
 document.getElementById('btn-cancel').onclick=()=>document.getElementById('modal').classList.add('hidden');
 document.getElementById('btn-save').onclick=saveForm;
 document.getElementById('btn-save-review').onclick=saveReview;
+document.getElementById('lightbox-close').onclick=closeLightbox;
+document.getElementById('lightbox').onclick=e=>{if(e.target.id==='lightbox')closeLightbox()};
 document.getElementById('btn-stats').onclick=async()=>{try{const s=await api('GET','/stats');alert('今天 '+s.today+'\\n今天批次: '+s.today_count+'\\n已通過: '+s.today_approved+'\\n待審核: '+s.today_pending+'\\n總計: '+s.total)}catch(e){toast(e.message)}};
 
 if(key){
