@@ -13,6 +13,7 @@ const MAX_SKEW_SECONDS = 300;
 const ACTIVE_SEND_STATES = ['queued', 'claimed', 'sent', 'unknown'];
 
 let schemaReady = false;
+let schemaPromise = null;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -62,15 +63,25 @@ export function validBody(body) {
   return typeof body === 'string' && body.trim().length > 0 && body.length <= 20000 && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(body);
 }
 
-async function addColumnIfMissing(db, table, column, decl) {
-  const { results } = await db.prepare('PRAGMA table_info(' + table + ')').all();
-  if (!(results || []).some(row => row.name === column)) {
-    await db.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + decl).run();
+async function addMissingDraftColumns(db) {
+  const { results } = await db.prepare('PRAGMA table_info(drafts)').all();
+  const have = new Set((results || []).map(row => row.name));
+  const needed = [
+    ['contact_name', 'TEXT'],
+    ['contact_email', 'TEXT'],
+    ['recipient', 'TEXT'],
+    ['version', 'INTEGER DEFAULT 1'],
+    ['generated_by', 'TEXT'],
+    ['skip_reason', 'TEXT'],
+  ];
+  for (const [column, decl] of needed) {
+    if (!have.has(column)) {
+      await db.prepare('ALTER TABLE drafts ADD COLUMN ' + column + ' ' + decl).run();
+    }
   }
 }
 
-export async function ensureMailSchema(db) {
-  if (schemaReady) return;
+async function initMailSchema(db) {
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS drafts (
       prospect_id TEXT PRIMARY KEY,
@@ -110,13 +121,20 @@ export async function ensureMailSchema(db) {
     db.prepare('CREATE INDEX IF NOT EXISTS idx_mail_jobs_state ON mail_jobs(state, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_mail_jobs_prospect ON mail_jobs(prospect_id, created_at)'),
   ]);
-  await addColumnIfMissing(db, 'drafts', 'contact_name', 'TEXT');
-  await addColumnIfMissing(db, 'drafts', 'contact_email', 'TEXT');
-  await addColumnIfMissing(db, 'drafts', 'recipient', 'TEXT');
-  await addColumnIfMissing(db, 'drafts', 'version', 'INTEGER DEFAULT 1');
-  await addColumnIfMissing(db, 'drafts', 'generated_by', 'TEXT');
-  await addColumnIfMissing(db, 'drafts', 'skip_reason', 'TEXT');
-  schemaReady = true;
+  await addMissingDraftColumns(db);
+}
+
+export async function ensureMailSchema(db) {
+  if (schemaReady) return;
+  if (!schemaPromise) {
+    schemaPromise = initMailSchema(db).then(() => {
+      schemaReady = true;
+    }).catch(err => {
+      schemaPromise = null;
+      throw err;
+    });
+  }
+  await schemaPromise;
 }
 
 function draftFingerprint(recipient, subject, body) {
@@ -431,12 +449,6 @@ function workspaceStatus(draft, job) {
   return 'no_draft';
 }
 
-async function latestJob(db, prospectId) {
-  return db.prepare(
-    'SELECT id, prospect_id, draft_version, sender, recipient, subject, state, code, version, expires_at, created_at, claimed_at, reported_at, confirmed_at FROM mail_jobs WHERE prospect_id = ? ORDER BY created_at DESC LIMIT 1'
-  ).bind(prospectId).first();
-}
-
 export async function maybeAutoDraft(env, prospectId, { force = false } = {}) {
   await ensureMailSchema(env.DB);
   const row = await env.DB.prepare('SELECT * FROM prospects WHERE prospect_id = ?').bind(prospectId).first();
@@ -498,26 +510,37 @@ export async function handleMailWorkspaceApi(request, env, url) {
   if (path === '/api/mail-workspace' && request.method === 'GET') {
     const status = url.searchParams.get('status') || 'all';
     const { results } = await env.DB.prepare(`
-      SELECT p.prospect_id, p.company_legal_name, p.trading_name, p.country, p.product_name, p.part_name, p.review_status
-      FROM prospects p WHERE p.review_status = 'approved'
-      ORDER BY p.last_updated DESC
-    `).all();
-    const items = [];
-    for (const row of results || []) {
-      const draft = await getDraft(env.DB, row.prospect_id);
-      const job = await latestJob(env.DB, row.prospect_id);
-      const itemStatus = workspaceStatus(draft, job);
-      if (status !== 'all' && itemStatus !== status) continue;
-      items.push({
-        ...row,
-        draft_status: itemStatus,
-        recipient: draft ? draft.recipient : null,
-        subject: draft ? draft.subject : null,
-        skip_reason: draft ? draft.skip_reason : null,
-        send_state: job ? job.state : null,
-        send_code: job ? job.code : null,
-      });
-    }
+      WITH latest_jobs AS (
+        SELECT prospect_id, state, code,
+               ROW_NUMBER() OVER (PARTITION BY prospect_id ORDER BY created_at DESC, id DESC) AS rn
+        FROM mail_jobs
+      ),
+      workspace AS (
+        SELECT
+          p.prospect_id, p.company_legal_name, p.trading_name, p.country,
+          p.product_name, p.part_name, p.review_status, p.last_updated,
+          d.recipient, d.subject, d.skip_reason,
+          j.state AS send_state, j.code AS send_code,
+          CASE
+            WHEN d.skip_reason IS NOT NULL AND d.skip_reason != '' THEN 'skipped'
+            WHEN j.state IN ('queued', 'claimed') THEN 'queued'
+            WHEN j.state = 'sent' THEN 'sent'
+            WHEN j.state IN ('failed', 'unknown') THEN 'failed'
+            WHEN (d.subject IS NOT NULL AND d.subject != '') OR (d.body_en IS NOT NULL AND d.body_en != '') THEN 'drafted'
+            ELSE 'no_draft'
+          END AS draft_status
+        FROM prospects p
+        LEFT JOIN drafts d ON d.prospect_id = p.prospect_id
+        LEFT JOIN latest_jobs j ON j.prospect_id = p.prospect_id AND j.rn = 1
+        WHERE p.review_status = 'approved'
+      )
+      SELECT prospect_id, company_legal_name, trading_name, country, product_name, part_name,
+             review_status, draft_status, recipient, subject, skip_reason, send_state, send_code
+      FROM workspace
+      WHERE (? = 'all' OR draft_status = ?)
+      ORDER BY last_updated DESC
+    `).bind(status, status).all();
+    const items = results || [];
     return json({ items, total: items.length });
   }
 
