@@ -1,6 +1,7 @@
 /**
  * JoySky 工作台 - Cloudflare Worker + D1 (精簡穩定版)
  */
+import { handleMailWorkerRpc, handleDraftApi, handleSendApi } from './mail.js';
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
@@ -137,6 +138,15 @@ export default {
       return new Response(null, { headers: CORS });
     }
 
+    // Mail worker RPC uses HMAC pairing auth, not the workbench password.
+    if (path === '/api/mail-worker') {
+      try {
+        return await handleMailWorkerRpc(request, env);
+      } catch (err) {
+        return json({ error: err.message || String(err) }, 500);
+      }
+    }
+
     // API
     if (path.startsWith('/api/')) {
       if (!env.WORKBENCH_PASSWORD) {
@@ -213,6 +223,16 @@ export default {
           const id = decodeURIComponent(path.split('/').pop());
           await env.DB.prepare('DELETE FROM prospects WHERE prospect_id = ?').bind(id).run();
           return json({ ok: true });
+        }
+
+        const draftMatch = path.match(/^\/api\/prospects\/([^/]+)\/draft$/);
+        if (draftMatch) {
+          return handleDraftApi(request, env, decodeURIComponent(draftMatch[1]));
+        }
+
+        const sendMatch = path.match(/^\/api\/prospects\/([^/]+)\/send$/);
+        if (sendMatch) {
+          return handleSendApi(request, env, decodeURIComponent(sendMatch[1]));
         }
 
         if (path === '/api/stats' && request.method === 'GET') {
@@ -306,6 +326,14 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
 #lightbox{position:fixed;inset:0;background:rgba(15,23,42,.82);display:flex;align-items:center;justify-content:center;z-index:300;padding:24px}
 #lightbox img{max-width:92vw;max-height:82vh;border-radius:8px;background:#fff;cursor:pointer}
 #lightbox .lb-bar{position:absolute;top:16px;right:16px;display:flex;gap:8px}
+.draft-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.draft-grid .full{grid-column:1/-1}
+.draft-grid label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.draft-grid input,.draft-grid select,.draft-grid textarea{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;font-family:inherit}
+.send-row{padding:8px 0;border-bottom:1px solid #f1f5f9;font-size:12.5px}
+.send-row .code{color:var(--muted)}
+.st-queued{background:#e0f2fe;color:#075985}.st-claimed{background:#fef3c7;color:#92400e}
+.st-sent{background:#dcfce7;color:#166534}.st-failed{background:#fee2e2;color:#991b1b}.st-unknown{background:#f3e8ff;color:#6b21a8}
 @media(max-width:800px){.main{grid-template-columns:1fr}.core{grid-template-columns:1fr}}
 </style>
 </head>
@@ -380,6 +408,21 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
         <div class="section"><div class="section-title">產品來源</div><div id="d-sources"></div></div>
         <div class="section"><div class="section-title">聯絡窗口</div><div id="d-contacts"></div></div>
         <div class="section">
+          <div class="section-title">開發信草稿</div>
+          <div class="draft-grid">
+            <div class="full"><label>收件窗口</label><select id="d-mail-contact"></select></div>
+            <div class="full"><label>主旨</label><input id="d-mail-subject" maxlength="200" placeholder="Email subject"></div>
+            <div class="full"><label>英文正文</label><textarea id="d-mail-body" rows="8" placeholder="English email body"></textarea></div>
+            <div class="full"><label>中文備註（選填，不會寄出）</label><textarea id="d-mail-zh" rows="3" placeholder="內部中文說明"></textarea></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button class="btn btn-ghost" id="btn-save-draft">儲存草稿</button>
+            <button class="btn btn-primary" id="btn-confirm-send">確認寄出</button>
+          </div>
+          <div id="d-send-status" style="margin-top:10px;color:var(--muted);font-size:12px"></div>
+          <div id="d-send-history" style="margin-top:8px"></div>
+        </div>
+        <div class="section">
           <div class="section-title">Grace 審核備註</div>
           <textarea id="d-note" rows="3" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;font-family:inherit"></textarea>
         </div>
@@ -432,6 +475,18 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
     <button class="btn btn-ghost" id="lightbox-close" style="background:#fff">關閉</button>
   </div>
   <img id="lightbox-img" alt="">
+</div>
+<div id="send-modal" class="modal hidden">
+  <div class="modal-box" style="max-width:520px">
+    <h3 style="margin-bottom:12px">確認寄出</h3>
+    <p style="margin-bottom:8px">請再次確認收件者與主旨。確認後才會排入寄送佇列，系統不會自動寄出。</p>
+    <p><b>收件者：</b><span id="send-confirm-recipient"></span></p>
+    <p><b>主旨：</b><span id="send-confirm-subject"></span></p>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <button class="btn btn-ghost" id="btn-send-cancel">取消</button>
+      <button class="btn btn-primary" id="btn-send-ok">確認寄出</button>
+    </div>
+  </div>
 </div>
 <div id="toast" class="toast hidden"></div>
 
@@ -684,6 +739,7 @@ function fillDetail(p){
   document.getElementById('d-note').value=p.review_note||'';
   renderPhotos(p);
   renderSources(p);
+  loadOutreach(p);
   const cs=asArray(p.contacts);
   document.getElementById('d-contacts').innerHTML=cs.length?cs.map(c=>'<div style="padding:6px 0;border-bottom:1px solid #f1f5f9"><b>'+esc(c.name)+'</b> <span style="color:#64748b">'+esc(c.title||c.role)+'</span><br><a href="mailto:'+attr(c.email)+'" style="color:var(--accent)">'+esc(c.email)+'</a></div>').join(''):'<span style="color:#94a3b8">尚無窗口</span>';
 }
@@ -821,6 +877,92 @@ async function saveForm(){
   }catch(e){toast(e.message)}
 }
 
+function contactOptions(p){
+  return asArray(p.contacts).filter(c=>c && (c.email||c.name));
+}
+function renderSendHistory(sends){
+  const el=document.getElementById('d-send-history');
+  const status=document.getElementById('d-send-status');
+  if(!sends||!sends.length){
+    status.textContent='尚未排入寄送';
+    el.innerHTML='';
+    return;
+  }
+  const latest=sends[0];
+  status.textContent='最近狀態：'+latest.state+(latest.code?' / '+latest.code:'');
+  el.innerHTML=sends.map(job=>'<div class="send-row"><span class="badge st-'+esc(job.state)+'">'+esc(job.state)+'</span> '+esc(job.recipient)+' · '+esc(job.subject)+'<div class="code">'+esc(job.code||'')+' · '+esc(job.confirmed_at||job.created_at||'')+'</div></div>').join('');
+}
+async function loadOutreach(p){
+  const sel=document.getElementById('d-mail-contact');
+  const contacts=contactOptions(p);
+  sel.innerHTML=contacts.length?contacts.map((c,i)=>'<option value="'+i+'">'+esc((c.name||'未命名')+' <'+(c.email||'')+'>')+'</option>').join(''):'<option value="">尚無可用窗口</option>';
+  document.getElementById('d-mail-subject').value='';
+  document.getElementById('d-mail-body').value='';
+  document.getElementById('d-mail-zh').value='';
+  try{
+    const data=await api('GET','/prospects/'+encodeURIComponent(p.prospect_id)+'/draft');
+    const draft=data.draft;
+    if(draft){
+      document.getElementById('d-mail-subject').value=draft.subject||'';
+      document.getElementById('d-mail-body').value=draft.body_en||'';
+      document.getElementById('d-mail-zh').value=draft.body_zh||'';
+      const idx=contacts.findIndex(c=>c.email && c.email===(draft.recipient||draft.contact_email));
+      if(idx>=0)sel.value=String(idx);
+    }else if(contacts[0]&&contacts[0].email){
+      sel.value='0';
+    }
+    renderSendHistory(data.sends||[]);
+  }catch(e){toast(e.message)}
+}
+function selectedContact(){
+  const contacts=contactOptions(current||{});
+  const idx=parseInt(document.getElementById('d-mail-contact').value,10);
+  return contacts[idx]||null;
+}
+async function saveDraft(){
+  if(!cur||!current)return;
+  const contact=selectedContact();
+  if(!contact||!contact.email){toast('請選擇有 Email 的聯絡窗口');return}
+  try{
+    const data=await api('PUT','/prospects/'+encodeURIComponent(cur)+'/draft',{
+      contact_name:contact.name||'',
+      contact_email:contact.email,
+      recipient:contact.email,
+      subject:document.getElementById('d-mail-subject').value,
+      body_en:document.getElementById('d-mail-body').value,
+      body_zh:document.getElementById('d-mail-zh').value
+    });
+    renderSendHistory(data.sends||[]);
+    toast('草稿已儲存');
+    return true;
+  }catch(e){toast(e.message);return false}
+}
+function openSendConfirm(){
+  if(!cur||!current)return;
+  const contact=selectedContact();
+  const recipient=(contact&&contact.email)||'';
+  const subject=document.getElementById('d-mail-subject').value.trim();
+  const body=document.getElementById('d-mail-body').value.trim();
+  if(!recipient){toast('請選擇有 Email 的聯絡窗口');return}
+  if(!subject||!body){toast('請先填寫主旨與英文正文並儲存草稿');return}
+  document.getElementById('send-confirm-recipient').textContent=recipient;
+  document.getElementById('send-confirm-subject').textContent=subject;
+  document.getElementById('send-modal').classList.remove('hidden');
+}
+async function confirmSend(){
+  if(!cur)return;
+  try{
+    if(!await saveDraft())return;
+    const data=await api('POST','/prospects/'+encodeURIComponent(cur)+'/send',{confirm:true});
+    document.getElementById('send-modal').classList.add('hidden');
+    renderSendHistory(data.sends||[]);
+    toast('已排入寄送，等待郵件 Worker 領取');
+  }catch(e){
+    document.getElementById('send-modal').classList.add('hidden');
+    toast(e.message);
+  }
+}
+
 async function saveReview(){
   if(!cur)return;
   try{
@@ -845,6 +987,10 @@ document.getElementById('btn-edit').onclick=()=>openForm(cur);
 document.getElementById('btn-cancel').onclick=()=>document.getElementById('modal').classList.add('hidden');
 document.getElementById('btn-save').onclick=saveForm;
 document.getElementById('btn-save-review').onclick=saveReview;
+document.getElementById('btn-save-draft').onclick=saveDraft;
+document.getElementById('btn-confirm-send').onclick=openSendConfirm;
+document.getElementById('btn-send-cancel').onclick=()=>document.getElementById('send-modal').classList.add('hidden');
+document.getElementById('btn-send-ok').onclick=confirmSend;
 document.getElementById('lightbox-close').onclick=closeLightbox;
 document.getElementById('lightbox').onclick=e=>{if(e.target.id==='lightbox')closeLightbox()};
 document.getElementById('btn-stats').onclick=async()=>{try{const s=await api('GET','/stats');alert('今天 '+s.today+'\\n今天批次: '+s.today_count+'\\n已通過: '+s.today_approved+'\\n待審核: '+s.today_pending+'\\n總計: '+s.total)}catch(e){toast(e.message)}};
