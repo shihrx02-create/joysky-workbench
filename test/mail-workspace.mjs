@@ -67,6 +67,8 @@ const list = await api('GET', '/api/mail-workspace');
 assert(list.status === 200, 'workspace list failed');
 const ids = (list.data.items || []).map(i => i.prospect_id);
 assert(ids.includes(approveId) && ids.includes(keepId) && ids.includes(skipId), 'approved prospects missing from workspace');
+const listed = (list.data.items || []).find(item => item.prospect_id === approveId);
+assert(listed && listed.website === 'https://example.test/', 'workspace list should include the official website');
 
 let opened = await api('GET', '/api/mail-workspace/' + approveId);
 if (!opened.data.draft || !opened.data.draft.body_en) {

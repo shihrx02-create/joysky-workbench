@@ -453,7 +453,8 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
       <div class="empty" id="mail-empty">請選擇已通過的公司來檢查開發信</div>
       <div id="mail-content" class="hidden">
         <h2 id="m-name" style="font-size:20px"></h2>
-        <div id="m-meta" style="font-size:13px;color:var(--muted);margin:6px 0 12px"></div>
+        <div id="m-meta" style="font-size:13px;color:var(--muted);margin:6px 0 8px"></div>
+        <div id="m-website" style="margin:0 0 12px"></div>
         <div id="m-skip" class="section hidden"></div>
         <div class="section">
           <div class="section-title">開發信草稿</div>
@@ -535,6 +536,7 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
     <p style="margin-bottom:8px">請再次確認收件者與主旨。確認後才會排入寄送佇列，系統不會自動寄出。</p>
     <p><b>收件者：</b><span id="send-confirm-recipient"></span></p>
     <p><b>主旨：</b><span id="send-confirm-subject"></span></p>
+    <p><b>官網：</b><span id="send-confirm-website"></span></p>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
       <button class="btn btn-ghost" id="btn-send-cancel">取消</button>
       <button class="btn btn-primary" id="btn-send-ok">確認寄出</button>
@@ -571,6 +573,22 @@ function websiteHref(w){
   if(!w)return '';
   if(isHttp(w))return w;
   return 'https://'+w.replace(/^\\/\\//,'');
+}
+function mailWebsiteHref(w){
+  let value=String(w||'').trim();
+  if(!value)return '';
+  if(value.indexOf('//')===0)value='https:'+value;
+  else if(!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value))value='https://'+value;
+  try{
+    const url=new URL(value);
+    if(url.protocol!=='http:'&&url.protocol!=='https:')return '';
+    return url.href;
+  }catch(e){return ''}
+}
+function mailWebsiteHtml(website){
+  const href=mailWebsiteHref(website);
+  if(!href)return '<span style="color:#94a3b8">無官網</span>';
+  return '<a href="'+attr(href)+'" target="_blank" rel="noopener" onclick="event.stopPropagation()">官網 ↗</a>';
 }
 function isImageUrl(u){
   u=String(u||'').trim();
@@ -969,7 +987,7 @@ async function loadMailWorkspace(){
 function renderMailList(){
   const el=document.getElementById('mail-list');
   if(!mailItems.length){el.innerHTML='<div style="padding:20px;color:#94a3b8;text-align:center">尚無符合的已通過公司</div>';return}
-  el.innerHTML=mailItems.map(p=>'<div class="card '+(p.prospect_id===mailCur?'active':'')+'" data-id="'+attr(p.prospect_id)+'"><div class="card-name">'+esc(p.company_legal_name||'未命名')+'</div><div class="card-meta">'+esc(p.draft_status||'')+' · '+esc(p.country||'')+'</div><div class="card-meta">'+esc(p.subject||p.part_name||p.product_name||'')+'</div></div>').join('');
+  el.innerHTML=mailItems.map(p=>'<div class="card '+(p.prospect_id===mailCur?'active':'')+'" data-id="'+attr(p.prospect_id)+'"><div class="card-name">'+esc(p.company_legal_name||'未命名')+'</div><div class="card-meta">'+esc(p.draft_status||'')+' · '+esc(p.country||'')+' · '+mailWebsiteHtml(p.website)+'</div><div class="card-meta">'+esc(p.subject||p.part_name||p.product_name||'')+'</div></div>').join('');
   el.querySelectorAll('.card').forEach(c=>c.onclick=()=>openMailItem(c.dataset.id));
 }
 async function openMailItem(id){
@@ -979,6 +997,7 @@ async function openMailItem(id){
   document.getElementById('mail-content').classList.remove('hidden');
   document.getElementById('m-name').textContent='載入中…';
   document.getElementById('m-meta').textContent='';
+  document.getElementById('m-website').innerHTML='';
   document.getElementById('m-skip').classList.add('hidden');
   document.getElementById('m-skip').textContent='';
   document.getElementById('m-recipient').value='';
@@ -996,6 +1015,7 @@ async function openMailItem(id){
     const draft=data.draft||{};
     document.getElementById('m-name').textContent=p.company_legal_name||'';
     document.getElementById('m-meta').textContent=(p.country||'')+' · '+(data.draft_status||'')+(draft.generated_by?' · '+draft.generated_by:'');
+    document.getElementById('m-website').innerHTML=mailWebsiteHtml(p.website);
     const skip=document.getElementById('m-skip');
     if(draft.skip_reason){skip.classList.remove('hidden');skip.textContent=draft.skip_reason}
     else{skip.classList.add('hidden');skip.textContent=''}
@@ -1076,6 +1096,8 @@ function openSendConfirm(){
   if(!subject||!body){toast('請先填寫主旨與英文正文並儲存草稿');return}
   document.getElementById('send-confirm-recipient').textContent=recipient;
   document.getElementById('send-confirm-subject').textContent=subject;
+  const website=(mailCurrent&&mailCurrent.prospect&&mailCurrent.prospect.website)||'';
+  document.getElementById('send-confirm-website').innerHTML=mailWebsiteHtml(website);
   document.getElementById('send-modal').classList.remove('hidden');
 }
 async function confirmSend(){
