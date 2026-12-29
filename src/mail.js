@@ -2,7 +2,7 @@
  * Workbench mail drafts, send queue, and mail-worker RPC.
  * Protocol matches joysky-confirmed-mail: HMAC joysky-worker-v1 + access token.
  */
-import { generateDraftContent, restrictedReason, validateDraft, pickContact, applyPhotoToDraft, insertPhotoSentence, rewriteDraftFormat, renderOutreachHtml, PHOTO_SENTENCE_EN, PHOTO_SENTENCE_ZH, CLOSING_EN, VIDEO_LINE_EN, CARD_PATH, BROCHURE_PATH, BROCHURE_FILENAME, CARD_CID } from './draft.js';
+import { generateDraftContent, restrictedReason, validateDraft, pickContact, applyPhotoToDraft, insertPhotoSentence, rewriteDraftFormat, renderOutreachHtml, renderOutreachText, PHOTO_SENTENCE_EN, PHOTO_SENTENCE_ZH, CLOSING_EN, VIDEO_LINE_EN, CARD_PATH, BROCHURE_PATH, BROCHURE_FILENAME, CARD_CID } from './draft.js';
 import { WORK_PHOTOS, getWorkPhoto, publicWorkPhoto, selectWorkPhoto } from './work-photos.js';
 const MAIL_PATH = '/api/mail-worker';
 const SENDER = 'hebe@joy-sky.com.tw';
@@ -480,7 +480,7 @@ async function mailAssetsForClaim(env, body) {
   const text = String(row.body || '');
   return json({
     ok: true,
-    text,
+    text: renderOutreachText(text),
     html: renderOutreachHtml(text),
     card: {
       filename: 'joysky-selected-components.jpg',

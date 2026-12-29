@@ -73,8 +73,8 @@ function parseEml(raw) {
 
   const text = Buffer.from(partBody(altParts[0]).body.replace(/\s+/g, ''), 'base64').toString('utf8');
   const html = Buffer.from(partBody(altParts[1]).body.replace(/\s+/g, ''), 'base64').toString('utf8');
-  assert(text.includes('▶ Discover JoySky Precision in 48 seconds'), 'plain text missing video line');
-  assert(text.includes('https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing'), 'plain text missing video URL');
+  assert(text.includes('▶ Discover JoySky Precision in 48 seconds: https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing'), 'plain text missing inline video URL');
+  assert(!text.split(/\r?\n/).includes('https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing'), 'plain text should not keep the video URL on its own line');
   assert(!text.includes('The attached photo shows'), 'plain text still has photo sentence');
 
   const image = partBody(relatedParts[1]);
@@ -82,6 +82,8 @@ function parseEml(raw) {
   assert(cid, 'inline image missing Content-ID');
   assert(html.includes('cid:' + cid), 'HTML CID does not match inline image');
   assert(html.includes('JoySky Precision – selected CNC components'), 'HTML missing card alt text');
+  assert(html.includes('href="https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing"'), 'HTML missing video hyperlink');
+  assert(!html.includes('>https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing<'), 'HTML should not show the raw video URL');
   const imageBytes = Buffer.from(image.body.replace(/\s+/g, ''), 'base64');
   assert(imageBytes[0] === 0xff && imageBytes[1] === 0xd8, 'inline card is not JPEG');
   assert(imageBytes.length > 1000 && imageBytes.length < 300 * 1024, 'card size out of range: ' + imageBytes.length);

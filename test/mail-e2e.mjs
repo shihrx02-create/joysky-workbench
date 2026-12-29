@@ -85,7 +85,6 @@ const draft = await api('PUT', '/api/prospects/' + prospectId + '/draft', {
     'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
     '',
     '▶ Discover JoySky Precision in 48 seconds',
-    'https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing',
     '',
     "If you're considering a second source for your machined components, I'd be happy to review your drawings and provide a quotation.",
     '',

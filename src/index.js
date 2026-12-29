@@ -1073,10 +1073,12 @@ function renderMailPreview(body){
   let card=false;
   const cardHtml='<p style="margin:18px 0"><img src="/mail-assets/joysky-selected-components.jpg" alt="JoySky Precision – selected CNC components" style="display:block;width:100%;max-width:600px;height:auto;border:0"></p>';
   blocks.forEach(block=>{
-    const lines=block.split('\\n').map(line=>line.trim()).filter(Boolean);
+    const lines=block.split('\\n').map(line=>line.trim()).filter(line=>line && line!=='https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing');
+    if(!lines.length)return;
     if(lines[0]==='▶ Discover JoySky Precision in 48 seconds'){
       if(!card){html+=cardHtml;card=true}
       html+='<p style="margin:0 0 14px"><a href="https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing" target="_blank" rel="noopener">▶ Discover JoySky Precision in 48 seconds</a></p>';
+      if(lines.length>1)html+='<p style="margin:0 0 14px">'+lines.slice(1).map(esc).join('<br>')+'</p>';
       return;
     }
     html+='<p style="margin:0 0 14px">'+lines.map(esc).join('<br>')+'</p>';
