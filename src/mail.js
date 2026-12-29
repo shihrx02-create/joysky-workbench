@@ -638,8 +638,16 @@ export async function handleMailWorkspaceApi(request, env, url) {
              review_status, draft_status, recipient, subject, skip_reason, send_state, send_code
       FROM workspace
       WHERE (? = 'all' OR draft_status = ?)
+        AND (
+          ? != 'drafted'
+          OR NOT EXISTS (
+            SELECT 1 FROM mail_jobs mj
+            WHERE mj.prospect_id = workspace.prospect_id
+              AND mj.state IN ('queued', 'claimed', 'sent', 'unknown')
+          )
+        )
       ORDER BY last_updated DESC
-    `).bind(status, status).all();
+    `).bind(status, status, status).all();
     const items = results || [];
     return json({ items, total: items.length });
   }
