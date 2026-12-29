@@ -472,11 +472,11 @@ export function renderOutreachHtml(bodyEn) {
     const lines = block.split('\n').map(line => line.trim()).filter(line => line && !isVideoUrlLine(line));
     if (!lines.length) continue;
     if (lines[0] === VIDEO_LINE_EN) {
+      html.push('<p style="margin:0 0 14px"><a href="' + VIDEO_URL + '" style="font-weight:bold;font-size:15px;color:#1a5fb4;text-decoration:underline">' + escapeHtml(VIDEO_LINE_EN) + '</a></p>');
       if (!cardInserted) {
         html.push(card);
         cardInserted = true;
       }
-      html.push('<p style="margin:0 0 14px"><a href="' + VIDEO_URL + '">' + escapeHtml(VIDEO_LINE_EN) + '</a></p>');
       const rest = lines.slice(1);
       if (rest.length) html.push('<p style="margin:0 0 14px">' + rest.map(escapeHtml).join('<br>') + '</p>');
       continue;

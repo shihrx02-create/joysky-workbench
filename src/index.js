@@ -1102,8 +1102,8 @@ function renderMailPreview(body){
     const lines=block.split('\\n').map(line=>line.trim()).filter(line=>line && line!=='https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing');
     if(!lines.length)return;
     if(lines[0]==='▶ Discover JoySky Precision in 48 seconds'){
+      html+='<p style="margin:0 0 14px"><a href="https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing" target="_blank" rel="noopener" style="font-weight:bold;font-size:15px;color:#1a5fb4;text-decoration:underline">▶ Discover JoySky Precision in 48 seconds</a></p>';
       if(!card){html+=cardHtml;card=true}
-      html+='<p style="margin:0 0 14px"><a href="https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing" target="_blank" rel="noopener">▶ Discover JoySky Precision in 48 seconds</a></p>';
       if(lines.length>1)html+='<p style="margin:0 0 14px">'+lines.slice(1).map(esc).join('<br>')+'</p>';
       return;
     }

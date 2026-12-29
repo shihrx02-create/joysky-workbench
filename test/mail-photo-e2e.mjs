@@ -84,6 +84,14 @@ function parseEml(raw) {
   assert(html.includes('JoySky Precision – selected CNC components'), 'HTML missing card alt text');
   assert(html.includes('href="https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing"'), 'HTML missing video hyperlink');
   assert(!html.includes('>https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing<'), 'HTML should not show the raw video URL');
+  assert(html.includes('font-weight:bold') && html.includes('font-size:15px') && html.includes('color:#1a5fb4'), 'HTML video link should be bold, 15px, brand blue');
+  const videoAt = html.indexOf('▶ Discover JoySky Precision in 48 seconds');
+  const cardAt = html.indexOf('cid:' + cid);
+  const closingAt = html.indexOf("If you're considering a second source for your machined components");
+  const signAt = html.indexOf('Best regards,');
+  assert(videoAt >= 0 && cardAt > videoAt && closingAt > cardAt && signAt > closingAt, 'HTML order should be video line, then card, then closing, then signature');
+  const cardBlock = html.slice(html.lastIndexOf('<p', cardAt), html.indexOf('</p>', cardAt) + 4);
+  assert(cardBlock.includes('<img') && !cardBlock.includes('<a '), 'card image must not be a link');
   const imageBytes = Buffer.from(image.body.replace(/\s+/g, ''), 'base64');
   assert(imageBytes[0] === 0xff && imageBytes[1] === 0xd8, 'inline card is not JPEG');
   assert(imageBytes.length > 1000 && imageBytes.length < 300 * 1024, 'card size out of range: ' + imageBytes.length);

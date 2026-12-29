@@ -91,6 +91,16 @@ assert(opened.data.draft.body_en.includes('▶ Discover JoySky Precision in 48 s
 assert(!opened.data.draft.body_en.includes('https://drive.google.com/'), 'stored English draft should not include the raw video URL');
 assert(!(opened.data.draft.body_zh || '').includes('https://drive.google.com/'), 'stored Chinese draft should not include the raw video URL');
 assert(!opened.data.draft.body_en.includes('The attached photo shows'), 'photo sentence should be gone');
+const page = await fetch(BASE + '/');
+assert(page.ok, 'workspace page should load');
+const pageHtml = await page.text();
+assert(pageHtml.includes('font-weight:bold;font-size:15px;color:#1a5fb4'), 'workspace preview should style the video link');
+const previewFn = pageHtml.slice(pageHtml.indexOf('function renderMailPreview'), pageHtml.indexOf('async function saveMailDraft'));
+const previewVideoAt = previewFn.indexOf('text-decoration:underline');
+const previewCardAt = previewFn.indexOf('if(!card){html+=cardHtml;card=true}');
+assert(previewVideoAt >= 0 && previewCardAt > previewVideoAt, 'workspace preview should insert the card after the video line');
+assert(previewFn.includes('<img src="/mail-assets/joysky-selected-components.jpg"'), 'workspace preview card should be an unlinked image');
+assert(!previewFn.includes('<a href="/mail-assets/joysky-selected-components.jpg"'), 'workspace preview card must not be a link');
 assert(!opened.data.draft.photo_id, 'new drafts should not pick a per-draft photo');
 assert((opened.data.sends || []).length === 0, 'approval must not queue a send');
 assert(opened.data.validation && opened.data.validation.ok === true, 'generated draft failed spec: ' + JSON.stringify(opened.data.validation));
