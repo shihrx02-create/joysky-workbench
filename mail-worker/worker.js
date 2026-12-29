@@ -2,6 +2,7 @@ import { connect } from 'cloudflare:sockets';
 export const SMTP_HOST = 'www.hibox.hinet.net';
 export const SMTP_PORT = 587;
 export const SENDER = 'hebe@joy-sky.com.tw';
+export const SENDER_NAME = 'Grace';
 // Every outgoing message is also delivered to this mailbox as a blind copy (envelope only, no Bcc header).
 export const BCC_BACKUP = 'hebe@joy-sky.com.tw';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -95,7 +96,7 @@ export function message(job, now = Date.now()) {
   const related = 'joysky_rel_' + id;
   const alternative = 'joysky_alt_' + id;
   return [
-    `From: <${SENDER}>`, `To: <${job.recipient}>`, `Subject: ${subject}`,
+    `From: ${SENDER_NAME} <${SENDER}>`, `To: <${job.recipient}>`, `Subject: ${subject}`,
     `Date: ${new Date(now).toUTCString()}`, `Message-ID: <${job.id}@joy-sky.com.tw>`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/mixed; boundary="${mixed}"`, '',
