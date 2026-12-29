@@ -238,24 +238,47 @@ export function draftHasPhoto(draft) {
   return Boolean(draft && (draft.photo_id || draft.photo_filename));
 }
 
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function ensureBlankLineBeforeSignature(text, sentence) {
+  if (!sentence || !text.includes(sentence)) return text;
+  return text.replace(new RegExp(escapeRegExp(sentence) + '\\n+(?=Best regards,)'), sentence + '\n\n');
+}
+
 export function insertPhotoSentence(body, sentence, anchors) {
-  const text = String(body || '').replace(/\r\n/g, '\n');
-  if (!sentence || text.includes(sentence)) return text;
-  for (const anchor of anchors) {
-    const index = text.indexOf(anchor);
-    if (index >= 0) {
+  let text = String(body || '').replace(/\r\n/g, '\n');
+  if (!sentence) return text;
+  if (!text.includes(sentence)) {
+    let inserted = false;
+    for (const anchor of anchors || []) {
+      const index = text.indexOf(anchor);
+      if (index < 0) continue;
       const before = text.slice(0, index).replace(/\s+$/, '');
-      const after = text.slice(index);
-      return before + '\n\n' + sentence + '\n\n' + after;
+      const after = text.slice(index).replace(/^\s+/, '');
+      text = before + '\n\n' + sentence + '\n\n' + after;
+      inserted = true;
+      break;
+    }
+    if (!inserted) {
+      const sign = text.search(/\nBest regards,/);
+      if (sign >= 0) {
+        const before = text.slice(0, sign).replace(/\s+$/, '');
+        const after = text.slice(sign).replace(/^\n+/, '');
+        text = before + '\n\n' + sentence + '\n\n' + after;
+      } else {
+        text = text.replace(/\s+$/, '') + '\n\n' + sentence + '\n';
+      }
     }
   }
-  const sign = text.search(/\nBest regards,/);
-  if (sign >= 0) return text.slice(0, sign).replace(/\s+$/, '') + '\n\n' + sentence + text.slice(sign);
-  return text.replace(/\s+$/, '') + '\n\n' + sentence + '\n';
+  return ensureBlankLineBeforeSignature(text, sentence);
 }
 
 export function stripPhotoSentence(body, sentence) {
-  return String(body || '').replace(/\r\n/g, '\n').split(sentence).join('').replace(/\n{3,}/g, '\n\n');
+  let text = String(body || '').replace(/\r\n/g, '\n');
+  if (sentence) text = text.split(sentence).join('');
+  return text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '').replace(/\n+$/, '\n');
 }
 
 export function applyPhotoToDraft(draft, prospect, photoChoice) {
