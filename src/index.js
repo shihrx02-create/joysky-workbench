@@ -936,12 +936,18 @@ function renderSendHistory(sends){
   el.innerHTML=sends.map(job=>'<div class="send-row"><span class="badge st-'+esc(job.state)+'">'+esc(job.state)+'</span> '+esc(job.recipient)+' · '+esc(job.subject)+'<div class="code">'+esc(job.code||'')+' · '+esc(job.confirmed_at||job.created_at||'')+'</div></div>').join('');
 }
 async function loadMailWorkspace(){
+  const el=document.getElementById('mail-list');
+  el.innerHTML='<div style="padding:20px;color:#94a3b8;text-align:center">載入寄信工作區…</div>';
   try{
     const q=mailFilter==='all'?'':'?status='+encodeURIComponent(mailFilter);
     const data=await api('GET','/mail-workspace'+q);
     mailItems=data.items||[];
     renderMailList();
-  }catch(e){toast(e.message)}
+  }catch(e){
+    mailItems=[];
+    el.innerHTML='<div style="padding:20px;color:#b91c1c;text-align:center">寄信工作區載入失敗：'+esc(e.message||'請稍後再試')+'</div>';
+    toast(e.message);
+  }
 }
 function renderMailList(){
   const el=document.getElementById('mail-list');
