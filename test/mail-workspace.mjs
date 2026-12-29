@@ -77,6 +77,8 @@ assert(opened.status === 200, 'open workspace item failed');
 assert(opened.data.draft && opened.data.draft.body_en, 'approve did not produce a draft');
 assert(opened.data.draft.subject === 'Precision CNC Components | JoySky Precision – Taiwan', 'subject mismatch');
 assert(opened.data.draft.body_en.includes('aluminum, brass, stainless steel, steel, and plastics'), 'materials missing');
+assert(!/consistent dimensions|dimensions and appearance/i.test(opened.data.draft.body_en), 'English draft still mentions consistency');
+assert(!(opened.data.draft.body_zh || '').includes('尺寸與外觀的一致性'), 'Chinese draft still mentions consistency');
 assert(opened.data.draft.body_en.includes('JoySky Precision Co., Ltd'), 'signature missing');
 assert(opened.data.draft.body_zh && opened.data.draft.body_zh.includes('圖面'), 'Chinese full text missing');
 assert((opened.data.sends || []).length === 0, 'approval must not queue a send');
