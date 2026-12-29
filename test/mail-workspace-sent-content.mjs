@@ -161,6 +161,15 @@ assert(pageHtml.includes("getElementById('m-subject').readOnly=frozen"), 'sent e
 assert(pageHtml.includes('data-ms="drafted">已有草稿</button>') && pageHtml.includes('class="tab active" data-ms="drafted"'), 'mail workspace should default to 已有草稿');
 assert(pageHtml.includes("mailFilter='drafted'"), 'mail workspace filter should default to drafted');
 assert(pageHtml.includes('openMailItem(mailItems[0].prospect_id)'), 'mail workspace should auto-select the first item');
+assert(pageHtml.includes('position:sticky;top:0'), 'mail action bar should stay visible while scrolling');
+assert(pageHtml.includes('#mail-detail{padding-top:0}'), 'mail detail should let the sticky bar sit flush at the top');
+assert(pageHtml.includes("getElementById('mail-detail').scrollTop=0"), 'opening a mail item should reset detail scroll');
+assert(pageHtml.includes('id="m-action-bar"'), 'mail action bar missing');
+const actionBarAt = pageHtml.indexOf('id="m-action-bar"');
+const draftSectionAt = pageHtml.indexOf('開發信草稿');
+assert(actionBarAt >= 0 && draftSectionAt > actionBarAt, 'action buttons should sit above the draft fields');
+assert((pageHtml.match(/id="btn-mail-send"/g) || []).length === 1, 'confirm-send button should appear only once');
+assert(pageHtml.includes("getElementById('m-action-buttons').classList.toggle('hidden', actual)"), 'sent items should hide confirm/remove actions');
 
 const stillDraft = await api('GET', '/api/mail-workspace/' + draftId);
 assert(stillDraft.data.draft.body_en === draftOpened.data.draft.body_en, 'unsent draft body changed');

@@ -298,6 +298,10 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
 .logo{background:var(--primary);color:#fff;font-weight:700;padding:8px 12px;border-radius:8px;font-size:14px}
 .btn{padding:8px 14px;border-radius:8px;border:1px solid transparent;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit}
 .btn-primary{background:var(--primary);color:#fff}.btn-ghost{background:transparent;border-color:var(--border)}.btn-danger{background:#fff;color:#b91c1c;border-color:#fecaca}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.mail-action-bar{position:sticky;top:0;z-index:6;display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 -24px 12px;padding:10px 24px;background:var(--bg);border-bottom:1px solid var(--border);box-shadow:0 1px 0 var(--border)}
+.mail-action-bar .btn-row{display:flex;gap:8px;flex-wrap:wrap}
+#m-send-status{color:var(--muted);font-size:12px}
 .filter-bar{display:flex;gap:12px;padding:10px 20px;background:var(--surface);border-bottom:1px solid var(--border);flex-wrap:wrap;align-items:center}
 .tab{padding:6px 12px;border-radius:6px;border:none;background:transparent;font-size:13px;cursor:pointer;color:var(--muted)}
 .tab.active{background:var(--primary-light);color:var(--primary);font-weight:600}
@@ -310,6 +314,8 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
 .st-pending{background:#fef3c7;color:#92400e}.st-approved{background:#dcfce7;color:#166534}
 .st-rejected{background:#fee2e2;color:#991b1b}.st-existing{background:#e0e7ff;color:#3730a3}.st-review{background:#f3e8ff;color:#6b21a8}
 .detail{overflow-y:auto;padding:20px 24px}
+#mail-detail{padding-top:0}
+#mail-content{padding-top:20px}
 .empty{text-align:center;padding:60px 20px;color:var(--muted)}
 .core{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin:16px 0}
 .block{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:14px}
@@ -455,6 +461,15 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
         <h2 id="m-name" style="font-size:20px"></h2>
         <div id="m-meta" style="font-size:13px;color:var(--muted);margin:6px 0 8px"></div>
         <div id="m-website" style="margin:0 0 12px"></div>
+        <div id="m-action-bar" class="mail-action-bar">
+          <div id="m-action-buttons" class="btn-row">
+            <button class="btn btn-ghost" id="btn-mail-save">儲存草稿</button>
+            <button class="btn btn-ghost" id="btn-mail-regen">重新產生草稿</button>
+            <button class="btn btn-primary" id="btn-mail-send">確認寄出</button>
+            <button class="btn btn-danger" id="btn-mail-remove">不適合，移除</button>
+          </div>
+          <div id="m-send-status"></div>
+        </div>
         <div id="m-skip" class="section hidden"></div>
         <div class="section">
           <div class="section-title">開發信草稿</div>
@@ -471,13 +486,6 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
             </div>
             <div class="full" id="m-validation" style="font-size:12px;color:#92400e"></div>
           </div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-            <button class="btn btn-ghost" id="btn-mail-save">儲存草稿</button>
-            <button class="btn btn-ghost" id="btn-mail-regen">重新產生草稿</button>
-            <button class="btn btn-primary" id="btn-mail-send">確認寄出</button>
-            <button class="btn btn-danger" id="btn-mail-remove">不適合，移除</button>
-          </div>
-          <div id="m-send-status" style="margin-top:10px;color:var(--muted);font-size:12px"></div>
           <div id="m-send-history" style="margin-top:8px"></div>
         </div>
       </div>
@@ -1057,6 +1065,7 @@ function advanceMailAfterRemove(id){
 async function openMailItem(id){
   mailCur=id;
   renderMailList();
+  document.getElementById('mail-detail').scrollTop=0;
   document.getElementById('mail-empty').classList.add('hidden');
   document.getElementById('mail-content').classList.remove('hidden');
   document.getElementById('m-name').textContent='載入中…';
@@ -1091,6 +1100,7 @@ async function openMailItem(id){
     document.getElementById('btn-mail-send').disabled=frozen;
     document.getElementById('btn-mail-regen').disabled=frozen;
     document.getElementById('btn-mail-remove').disabled=actual;
+    document.getElementById('m-action-buttons').classList.toggle('hidden', actual);
     document.getElementById('m-subject').readOnly=frozen;
     document.getElementById('m-body').readOnly=frozen;
     document.getElementById('m-zh').readOnly=frozen;
