@@ -69,6 +69,9 @@ const ids = (list.data.items || []).map(i => i.prospect_id);
 assert(ids.includes(approveId) && ids.includes(keepId) && ids.includes(skipId), 'approved prospects missing from workspace');
 const listed = (list.data.items || []).find(item => item.prospect_id === approveId);
 assert(listed && listed.website === 'https://example.test/', 'workspace list should include the official website');
+const draftedListed = await api('GET', '/api/mail-workspace?status=drafted');
+assert(draftedListed.status === 200, 'drafted workspace list failed');
+assert(!(draftedListed.data.items || []).some(item => ['queued', 'claimed', 'sent', 'unknown'].includes(item.send_state)), '已有草稿 still includes a confirmed send');
 
 let opened = await api('GET', '/api/mail-workspace/' + approveId);
 if (!opened.data.draft || !opened.data.draft.body_en) {
@@ -97,10 +100,27 @@ assert(!skipped.data.draft.body_en, 'restricted record should not get a letter')
 const jobs = await api('GET', '/api/prospects/' + approveId + '/draft');
 assert((jobs.data.sends || []).length === 0, 'no send should be queued automatically');
 
+const draftedBefore = await api('GET', '/api/mail-workspace?status=drafted');
+assert((draftedBefore.data.items || []).some(item => item.prospect_id === approveId), 'unconfirmed draft missing from 已有草稿');
+
+const confirmed = await api('POST', '/api/prospects/' + approveId + '/send', { confirm: true });
+assert(confirmed.status === 201, 'confirm send failed: ' + JSON.stringify(confirmed));
+
+const draftedAfter = await api('GET', '/api/mail-workspace?status=drafted');
+assert(!(draftedAfter.data.items || []).some(item => item.prospect_id === approveId), 'confirmed draft still listed in 已有草稿');
+const queuedAfter = await api('GET', '/api/mail-workspace?status=queued');
+assert((queuedAfter.data.items || []).some(item => item.prospect_id === approveId), 'confirmed draft missing from 已排隊');
+
+const duplicate = await api('POST', '/api/prospects/' + approveId + '/send', { confirm: true });
+assert(duplicate.status === 409, 'duplicate confirm should fail');
+const draftedAfterFail = await api('GET', '/api/mail-workspace?status=drafted');
+assert(!(draftedAfterFail.data.items || []).some(item => item.prospect_id === approveId), 'failed duplicate confirm should not restore 已有草稿');
+
 console.log(JSON.stringify({
   ok: true,
   approveId,
   generated_by: opened.data.draft.generated_by,
   keep_subject: kept.data.draft.subject,
   skip_reason: skipped.data.draft.skip_reason,
+  queued: confirmed.data.job && confirmed.data.job.state,
 }, null, 2));

@@ -990,6 +990,37 @@ function renderMailList(){
   el.innerHTML=mailItems.map(p=>'<div class="card '+(p.prospect_id===mailCur?'active':'')+'" data-id="'+attr(p.prospect_id)+'"><div class="card-name">'+esc(p.company_legal_name||'未命名')+'</div><div class="card-meta">'+esc(p.draft_status||'')+' · '+esc(p.country||'')+' · '+mailWebsiteHtml(p.website)+'</div><div class="card-meta">'+esc(p.subject||p.part_name||p.product_name||'')+'</div></div>').join('');
   el.querySelectorAll('.card').forEach(c=>c.onclick=()=>openMailItem(c.dataset.id));
 }
+function clearMailDetail(message){
+  mailCur=null;
+  mailCurrent=null;
+  document.getElementById('mail-content').classList.add('hidden');
+  const empty=document.getElementById('mail-empty');
+  empty.classList.remove('hidden');
+  empty.textContent=message||'請選擇已通過的公司來檢查開發信';
+}
+function confirmedDraftLeavesTab(filter){
+  return filter!=='all' && filter!=='queued';
+}
+function advanceMailAfterConfirm(id){
+  const idx=mailItems.findIndex(p=>p.prospect_id===id);
+  if(confirmedDraftLeavesTab(mailFilter)){
+    if(idx>=0)mailItems.splice(idx,1);
+    renderMailList();
+    if(!mailItems.length){
+      clearMailDetail(mailFilter==='drafted'?'目前沒有待確認的草稿':'請選擇已通過的公司來檢查開發信');
+      return;
+    }
+    const nextIdx=idx<0?0:Math.min(idx, mailItems.length-1);
+    openMailItem(mailItems[nextIdx].prospect_id);
+    return;
+  }
+  if(idx>=0){
+    mailItems[idx]=Object.assign({}, mailItems[idx], {draft_status:'queued', send_state:'queued', send_code:'QUEUED'});
+  }
+  renderMailList();
+  const next=idx>=0?(mailItems[idx+1]||(idx>0?mailItems[idx-1]:null)):mailItems[0];
+  if(next&&next.prospect_id!==id)openMailItem(next.prospect_id);
+}
 async function openMailItem(id){
   mailCur=id;
   renderMailList();
@@ -1060,10 +1091,11 @@ async function changeMailPhoto(remove){
     await openMailItem(mailCur);
   }catch(e){toast(e.message)}
 }
-async function saveMailDraft(){
+async function saveMailDraft(options){
   if(!mailCur)return false;
   const recipient=document.getElementById('m-recipient').value.trim();
   if(!recipient){toast('沒有收件者');return false}
+  const quiet=Boolean(options&&options.quiet);
   try{
     await api('PUT','/prospects/'+encodeURIComponent(mailCur)+'/draft',{
       recipient:recipient,
@@ -1072,9 +1104,11 @@ async function saveMailDraft(){
       body_en:document.getElementById('m-body').value,
       body_zh:document.getElementById('m-zh').value
     });
-    toast('草稿已儲存');
-    await openMailItem(mailCur);
-    await loadMailWorkspace();
+    if(!quiet){
+      toast('草稿已儲存');
+      await openMailItem(mailCur);
+      await loadMailWorkspace();
+    }
     return true;
   }catch(e){toast(e.message);return false}
 }
@@ -1102,13 +1136,16 @@ function openSendConfirm(){
 }
 async function confirmSend(){
   if(!mailCur)return;
+  const confirmedId=mailCur;
+  const company=(mailCurrent&&mailCurrent.prospect&&mailCurrent.prospect.company_legal_name)
+    ||((mailItems.find(p=>p.prospect_id===confirmedId)||{}).company_legal_name)
+    ||'';
   try{
-    if(!await saveMailDraft())return;
-    const data=await api('POST','/prospects/'+encodeURIComponent(mailCur)+'/send',{confirm:true});
+    if(!await saveMailDraft({quiet:true}))return;
+    await api('POST','/prospects/'+encodeURIComponent(confirmedId)+'/send',{confirm:true});
     document.getElementById('send-modal').classList.add('hidden');
-    renderSendHistory(data.sends||[]);
-    toast('已排入寄送，等待郵件 Worker 領取');
-    await loadMailWorkspace();
+    advanceMailAfterConfirm(confirmedId);
+    toast('已加入寄送：'+company);
   }catch(e){
     document.getElementById('send-modal').classList.add('hidden');
     toast(e.message);
