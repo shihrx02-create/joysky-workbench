@@ -128,7 +128,7 @@ function englishBody(contact, hello) {
     '',
     hello + ' This is Grace from JoySky Precision in Taiwan, a manufacturer of custom CNC-turned and milled components.',
     '',
-    'We work with ' + MATERIALS + ', and place particular emphasis on consistent dimensions and appearance throughout production.',
+    'We work with ' + MATERIALS + '.',
     '',
     'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
     '',
@@ -150,7 +150,7 @@ function chineseBody(contact, helloZh) {
     '',
     helloZh + '我是台灣 JoySky Precision 的 Grace。我們製造客製的 CNC 車銑零件。',
     '',
-    '我們加工鋁、黃銅、不鏽鋼、鋼與塑膠，並特別重視生產過程中尺寸與外觀的一致性。',
+    '我們加工鋁、黃銅、不鏽鋼、鋼與塑膠。',
     '',
     '我們樂意支援貴公司後續專案，或作為現有零件的另一個供應來源。',
     '',
@@ -202,7 +202,8 @@ function buildPrompt(prospect, contact) {
     '- Introduce Grace from JoySky Precision in Taiwan.',
     '- Briefly describe custom CNC turning and milling.',
     '- Materials must appear exactly as: ' + MATERIALS,
-    '- Mention consistent dimensions and appearance. Mention made-to-drawing work and a second-source option for new or existing parts.',
+    '- Do not mention consistency of dimensions or appearance.',
+    '- Mention made-to-drawing work and a second-source option for new or existing parts.',
     '- Invite drawings and estimated quantities for a quotation.',
     '- Do not mention a 2009 export department.',
     '- Do not invent certifications, equipment lists, prices, lead times, or tolerances.',
@@ -323,6 +324,12 @@ export function validateDraft(draft, contact) {
   }
   if (!body.includes(MATERIALS)) {
     issues.push('材料排列必須是 aluminum, brass, stainless steel, steel, and plastics');
+  }
+  if (/consistent dimensions|dimensions and appearance/i.test(body)) {
+    issues.push('英文正文不應提到尺寸或外觀一致性');
+  }
+  if (/尺寸與外觀的一致性/.test(zh)) {
+    issues.push('中文全文不應提到尺寸與外觀的一致性');
   }
   if (!/drawings and estimated quantities/i.test(body)) {
     issues.push('英文正文應邀請提供圖面與預估數量');
