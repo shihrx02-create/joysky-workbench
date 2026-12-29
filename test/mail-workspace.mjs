@@ -86,6 +86,10 @@ assert(!/consistent dimensions|dimensions and appearance/i.test(opened.data.draf
 assert(!(opened.data.draft.body_zh || '').includes('尺寸與外觀的一致性'), 'Chinese draft still mentions consistency');
 assert(opened.data.draft.body_en.includes('JoySky Precision Co., Ltd'), 'signature missing');
 assert(opened.data.draft.body_zh && opened.data.draft.body_zh.includes('圖面'), 'Chinese full text missing');
+assert(opened.data.draft.body_en.includes("If you're considering a second source for your machined components"), 'new closing missing');
+assert(opened.data.draft.body_en.includes('▶ Discover JoySky Precision in 48 seconds'), 'video line missing');
+assert(!opened.data.draft.body_en.includes('The attached photo shows'), 'photo sentence should be gone');
+assert(!opened.data.draft.photo_id, 'new drafts should not pick a per-draft photo');
 assert((opened.data.sends || []).length === 0, 'approval must not queue a send');
 assert(opened.data.validation && opened.data.validation.ok === true, 'generated draft failed spec: ' + JSON.stringify(opened.data.validation));
 
@@ -113,6 +117,52 @@ assert((queuedAfter.data.items || []).some(item => item.prospect_id === approveI
 
 const duplicate = await api('POST', '/api/prospects/' + approveId + '/send', { confirm: true });
 assert(duplicate.status === 409, 'duplicate confirm should fail');
+
+const legacyId = 'mail-ws-legacy-' + stamp;
+await createProspect(legacyId);
+const legacyBody = [
+  'Dear Ada Buyer,',
+  '',
+  'Good day! This is Grace from JoySky Precision in Taiwan, a manufacturer of custom CNC-turned and milled components.',
+  '',
+  'We work with aluminum, brass, stainless steel, steel, and plastics.',
+  '',
+  'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
+  '',
+  'The attached photo shows a few examples of our machining work.',
+  '',
+  'If you have any parts for which you are exploring new suppliers, we would appreciate the chance to review your drawings and estimated quantities and provide a quotation.',
+  '',
+  'Best regards,',
+  'Grace',
+  'JoySky Precision Co., Ltd',
+  'Address: No. 636, Huanqiu Rd., Luzhu Dist., Kaohsiung City 821, Taiwan',
+  'Tel: +886-7-697-0999 ext:3115',
+  'Fax: +886-7-697-5353',
+  'Email: joysky@joy-sky.com.tw',
+  'http://www.joy-sky.com.tw',
+].join('\n');
+assert((await api('PUT', '/api/prospects/' + legacyId + '/draft', {
+  recipient: 'ada.buyer@example.test',
+  contact_email: 'ada.buyer@example.test',
+  subject: 'Precision CNC Components | JoySky Precision – Taiwan',
+  body_en: legacyBody,
+  body_zh: 'Ada Buyer 您好，\n\n您好！我是台灣 JoySky Precision 的 Grace。我們製造客製的 CNC 車銑零件。\n\n我們加工鋁、黃銅、不鏽鋼、鋼與塑膠。\n\n我們樂意支援貴公司後續專案，或作為現有零件的另一個供應來源。\n\n附圖展示我們加工過的例子。\n\n若有正在尋找新供應商的零件，歡迎提供圖面與預估數量，讓我們有機會報價。\n\nBest regards,\nGrace\nJoySky Precision Co., Ltd',
+})).status === 200, 'legacy draft seed failed');
+assert((await api('PUT', '/api/prospects/' + legacyId, { review_status: 'approved' })).status === 200, 'legacy approve failed');
+const migrated = await api('POST', '/api/mail-workspace/migrate-format', {});
+assert(migrated.status === 200 && migrated.data.ok === true, 'migrate failed: ' + JSON.stringify(migrated));
+const legacyOpened = await api('GET', '/api/mail-workspace/' + legacyId);
+assert(legacyOpened.data.draft.body_en.includes("If you're considering a second source"), 'migration did not rewrite legacy draft');
+assert(!legacyOpened.data.draft.body_en.includes('The attached photo shows'), 'migration left photo sentence');
+const keptAfter = await api('GET', '/api/mail-workspace/' + keepId);
+assert(keptAfter.data.draft.body_en === 'This existing draft must stay unchanged.', 'migration guessed a rewrite for an unknown draft');
+const sentStill = await api('GET', '/api/mail-workspace/' + approveId);
+assert(sentStill.data.sends && sentStill.data.sends.length > 0, 'queued draft lost its send job');
+const migratedAgain = await api('POST', '/api/mail-workspace/migrate-format', {});
+assert(migratedAgain.status === 200, 'second migrate failed');
+const legacyAgain = await api('GET', '/api/mail-workspace/' + legacyId);
+assert(legacyAgain.data.draft.body_en === legacyOpened.data.draft.body_en, 'migration was not idempotent');
 const draftedAfterFail = await api('GET', '/api/mail-workspace?status=drafted');
 assert(!(draftedAfterFail.data.items || []).some(item => item.prospect_id === approveId), 'failed duplicate confirm should not restore 已有草稿');
 

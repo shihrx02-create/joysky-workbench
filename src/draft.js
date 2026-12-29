@@ -3,11 +3,19 @@
  * Follows the 2026-12-29 user email spec. Never queues or sends mail.
  * Never overwrites an existing draft unless force=true.
  */
-import { selectWorkPhoto } from './work-photos.js';
-
 export const SUBJECT = 'Precision CNC Components | JoySky Precision – Taiwan';
 export const PHOTO_SENTENCE_EN = 'The attached photo shows a few examples of our machining work.';
 export const PHOTO_SENTENCE_ZH = '附圖展示我們加工過的例子。';
+export const VIDEO_LINE_EN = '▶ Discover JoySky Precision in 48 seconds';
+export const VIDEO_LINE_ZH = '▶ 48 秒認識久翔精密（影片連結）';
+export const VIDEO_URL = 'https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing';
+export const CLOSING_EN = "If you're considering a second source for your machined components, I'd be happy to review your drawings and provide a quotation.";
+export const CLOSING_ZH = '如果您正在考慮為機加工零件尋找第二供應來源，我很樂意參考您的圖面並提供報價。';
+export const CARD_CID = 'joysky-selected-components@joy-sky.com.tw';
+export const CARD_ALT = 'JoySky Precision – selected CNC components';
+export const CARD_PATH = '/mail-assets/joysky-selected-components.jpg';
+export const BROCHURE_FILENAME = 'JoySky_Capabilities.pdf';
+export const BROCHURE_PATH = '/mail-assets/JoySky_Capabilities.pdf';
 export const MATERIALS = 'aluminum, brass, stainless steel, steel, and plastics';
 export const SIGNATURE = [
   'Best regards,',
@@ -132,9 +140,10 @@ function englishBody(contact, hello) {
     '',
     'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
     '',
-    PHOTO_SENTENCE_EN,
+    VIDEO_LINE_EN,
+    VIDEO_URL,
     '',
-    'If you have any parts for which you are exploring new suppliers, we would appreciate the chance to review your drawings and estimated quantities and provide a quotation.',
+    CLOSING_EN,
     '',
     SIGNATURE,
   ].join('\n');
@@ -154,9 +163,10 @@ function chineseBody(contact, helloZh) {
     '',
     '我們樂意支援貴公司後續專案，或作為現有零件的另一個供應來源。',
     '',
-    PHOTO_SENTENCE_ZH,
+    VIDEO_LINE_ZH,
+    VIDEO_URL,
     '',
-    '若有正在尋找新供應商的零件，歡迎提供圖面與預估數量，讓我們有機會報價。',
+    CLOSING_ZH,
     '',
     'Best regards,',
     'Grace',
@@ -204,12 +214,13 @@ function buildPrompt(prospect, contact) {
     '- Materials must appear exactly as: ' + MATERIALS,
     '- Do not mention consistency of dimensions or appearance.',
     '- Mention made-to-drawing work and a second-source option for new or existing parts.',
-    '- Invite drawings and estimated quantities for a quotation.',
+    '- Do not mention an attached photo. A product card and brochure are added when the email is sent.',
+    '- After the support paragraph, include this line exactly: ' + VIDEO_LINE_EN,
+    '- On the next line, include this URL exactly: ' + VIDEO_URL,
+    '- Then include this closing paragraph exactly: ' + CLOSING_EN,
     '- Do not mention a 2009 export department.',
     '- Do not invent certifications, equipment lists, prices, lead times, or tolerances.',
     '- Do not assume the customer has a need.',
-    '- A JoySky work photo will be attached. Include this sentence exactly once: ' + PHOTO_SENTENCE_EN,
-    '- Do not describe the photo beyond that sentence. Never use a customer product photo.',
     '- Subject must be exactly: ' + SUBJECT,
     '- End body_en with this signature block exactly once:\n' + SIGNATURE,
     '- Sign as Grace only. Do not add a second signature.',
@@ -310,7 +321,6 @@ export function validateDraft(draft, contact) {
   const subject = String((draft && draft.subject) || '');
   const body = String((draft && (draft.body_en || draft.body)) || '').replace(/\r\n/g, '\n');
   const zh = String((draft && draft.body_zh) || '');
-  const hasPhoto = draftHasPhoto(draft);
   const first = (body.split('\n').find(line => line.trim()) || '').trim();
   if (!/^(Dear .+,|Dear Purchasing Team,|Hello,)$/.test(first)) {
     issues.push('開首稱呼不符合 Dear [確認姓名], / Dear Purchasing Team, / Hello,');
@@ -331,18 +341,17 @@ export function validateDraft(draft, contact) {
   if (/尺寸與外觀的一致性/.test(zh)) {
     issues.push('中文全文不應提到尺寸與外觀的一致性');
   }
-  if (!/drawings and estimated quantities/i.test(body)) {
-    issues.push('英文正文應邀請提供圖面與預估數量');
+  if (!body.includes(VIDEO_LINE_EN) || !body.includes(VIDEO_URL)) {
+    issues.push('英文正文應包含影片介紹行與連結');
   }
-  const photoMention = /attached photo shows|照片展示我們加工過的例子|附圖展示我們加工過的例子/i.test(body + '\n' + zh);
-  if (hasPhoto && !body.includes(PHOTO_SENTENCE_EN)) {
-    issues.push('已選擇久翔成品圖，英文正文應寫照片句子');
+  if (!body.includes(CLOSING_EN)) {
+    issues.push('英文正文應使用新的第二供應來源結語');
   }
-  if (hasPhoto && zh && !zh.includes(PHOTO_SENTENCE_ZH) && !/照片展示我們加工過的例子/.test(zh)) {
-    issues.push('已選擇久翔成品圖，中文全文應寫照片句子');
+  if (body.includes(PHOTO_SENTENCE_EN) || /attached photo shows/i.test(body)) {
+    issues.push('英文正文不應再寫照片句子');
   }
-  if (!hasPhoto && photoMention) {
-    issues.push('目前沒有久翔成品圖，不應寫照片句子');
+  if (zh.includes(PHOTO_SENTENCE_ZH) || /照片展示我們加工過的例子|附圖展示我們加工過的例子/.test(zh)) {
+    issues.push('中文全文不應再寫照片句子');
   }
   const required = [
     'Best regards,',
@@ -363,7 +372,8 @@ export function validateDraft(draft, contact) {
   if (subject !== SUBJECT) issues.push('主旨應為 ' + SUBJECT);
   if (!zh.trim()) issues.push('缺少供審核的中文全文');
   else {
-    if (!/圖面/.test(zh) || !/數量/.test(zh)) issues.push('中文全文應提到圖面與預估數量');
+    if (!zh.includes(VIDEO_LINE_ZH) || !zh.includes(VIDEO_URL)) issues.push('中文全文應包含影片介紹行與連結');
+    if (!zh.includes(CLOSING_ZH)) issues.push('中文全文應使用新的第二供應來源結語');
     if (!/鋁/.test(zh) || !/黃銅/.test(zh) || !/不鏽鋼/.test(zh) || !/塑膠/.test(zh)) {
       issues.push('中文全文材料應與英文一致');
     }
@@ -379,9 +389,8 @@ function sanitizeGenerated(parsed, prospect, contact) {
     body_zh: String(parsed.body_zh || '').trim() || chineseBody(contact, '您好！'),
     generated_by: 'ai',
   };
-  const withPhoto = applyPhotoToDraft(draft, prospect);
-  const check = validateDraft(withPhoto, contact);
-  return check.ok ? withPhoto : null;
+  const check = validateDraft(draft, contact);
+  return check.ok ? draft : null;
 }
 
 export async function generateDraftContent(env, prospect) {
@@ -390,11 +399,11 @@ export async function generateDraftContent(env, prospect) {
     return { error: '沒有可用的收件 Email，無法產生草稿。' };
   }
   if (env.JOYSKY_AI_STUB === 'ok') {
-    const draft = applyPhotoToDraft(stubDraft(prospect, contact), prospect);
+    const draft = stubDraft(prospect, contact);
     return { contact, ...draft, validation: validateDraft(draft, contact) };
   }
   if (env.JOYSKY_AI_STUB === 'fail' || !env.AI || typeof env.AI.run !== 'function') {
-    const draft = applyPhotoToDraft(templateDraft(prospect, contact), prospect);
+    const draft = templateDraft(prospect, contact);
     return { contact, ...draft, validation: validateDraft(draft, contact) };
   }
   try {
@@ -410,8 +419,137 @@ export async function generateDraftContent(env, prospect) {
   } catch {
     // Fall through to the deterministic template.
   }
-  const draft = applyPhotoToDraft(templateDraft(prospect, contact), prospect);
+  const draft = templateDraft(prospect, contact);
   return { contact, ...draft, validation: validateDraft(draft, contact) };
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function linkifySignatureLine(line) {
+  const escaped = escapeHtml(line);
+  if (escaped === 'http://www.joy-sky.com.tw') {
+    return '<a href="http://www.joy-sky.com.tw">http://www.joy-sky.com.tw</a>';
+  }
+  if (escaped === 'Email: joysky@joy-sky.com.tw') {
+    return 'Email: <a href="mailto:joysky@joy-sky.com.tw">joysky@joy-sky.com.tw</a>';
+  }
+  return escaped;
+}
+
+export function renderOutreachHtml(bodyEn) {
+  const text = String(bodyEn || '').replace(/\r\n/g, '\n').trim();
+  const signAt = text.search(/\nBest regards,/);
+  const main = signAt >= 0 ? text.slice(0, signAt).trim() : text;
+  const signature = signAt >= 0 ? text.slice(signAt).trim() : '';
+  const blocks = main.split(/\n{2,}/).map(block => block.trim()).filter(Boolean);
+  const html = [];
+  let cardInserted = false;
+  const card = '<p style="margin:18px 0"><img src="cid:' + CARD_CID + '" alt="' + escapeHtml(CARD_ALT) + '" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0"></p>';
+  for (const block of blocks) {
+    const lines = block.split('\n').map(line => line.trim()).filter(Boolean);
+    if (lines[0] === VIDEO_LINE_EN) {
+      if (!cardInserted) {
+        html.push(card);
+        cardInserted = true;
+      }
+      html.push('<p style="margin:0 0 14px"><a href="' + VIDEO_URL + '">' + escapeHtml(VIDEO_LINE_EN) + '</a></p>');
+      continue;
+    }
+    html.push('<p style="margin:0 0 14px">' + lines.map(escapeHtml).join('<br>') + '</p>');
+  }
+  if (!cardInserted) html.push(card);
+  const signatureHtml = signature
+    ? '<p style="margin:18px 0 0">' + signature.split('\n').map(linkifySignatureLine).join('<br>') + '</p>'
+    : '';
+  return [
+    '<!DOCTYPE html><html><body style="margin:0;padding:0;background:#ffffff">',
+    '<div style="font-family:Arial,Calibri,sans-serif;font-size:14px;line-height:1.5;color:#1f2933">',
+    html.join(''),
+    signatureHtml,
+    '</div></body></html>',
+  ].join('');
+}
+
+function splitSignature(text) {
+  const normalized = String(text || '').replace(/\r\n/g, '\n').trim();
+  const signAt = normalized.search(/\nBest regards,/);
+  if (signAt < 0) return { main: normalized, signature: '' };
+  return { main: normalized.slice(0, signAt).trim(), signature: normalized.slice(signAt).trim() };
+}
+
+function paragraphsOf(main) {
+  return String(main || '').split(/\n{2,}/).map(part => part.trim()).filter(Boolean);
+}
+
+function isQuoteInviteEn(paragraph) {
+  if (paragraph.includes(CLOSING_EN) || paragraph.includes(VIDEO_LINE_EN)) return false;
+  return /drawing/i.test(paragraph) && /(quotation|quote)/i.test(paragraph);
+}
+
+function isQuoteInviteZh(paragraph) {
+  if (paragraph.includes(CLOSING_ZH) || paragraph.includes(VIDEO_LINE_ZH)) return false;
+  return /圖面/.test(paragraph) && /(報價|數量)/.test(paragraph);
+}
+
+function alreadyNewFormat(bodyEn, bodyZh) {
+  return bodyEn.includes(VIDEO_LINE_EN) && bodyEn.includes(VIDEO_URL) && bodyEn.includes(CLOSING_EN)
+    && !bodyEn.includes(PHOTO_SENTENCE_EN)
+    && bodyZh.includes(VIDEO_LINE_ZH) && bodyZh.includes(CLOSING_ZH)
+    && !bodyZh.includes(PHOTO_SENTENCE_ZH);
+}
+
+export function rewriteDraftFormat(draft) {
+  const bodyEn = stripPhotoSentence(draft && draft.body_en, PHOTO_SENTENCE_EN);
+  const bodyZh = stripPhotoSentence(draft && draft.body_zh, PHOTO_SENTENCE_ZH);
+  if (!bodyEn.trim() || !bodyZh.trim()) {
+    return { ok: false, reason: '草稿缺少英文或中文正文' };
+  }
+  if (alreadyNewFormat(bodyEn, bodyZh) && !(draft && (draft.photo_id || draft.photo_filename || draft.photo_reason))) {
+    return { ok: true, changed: false, body_en: bodyEn, body_zh: bodyZh };
+  }
+
+  const en = splitSignature(bodyEn);
+  const zh = splitSignature(bodyZh);
+  if (!en.signature || !zh.signature) return { ok: false, reason: '找不到完整署名，無法改寫' };
+
+  let enParts = paragraphsOf(en.main);
+  let zhParts = paragraphsOf(zh.main);
+  const enInvites = enParts.filter(isQuoteInviteEn);
+  const zhInvites = zhParts.filter(isQuoteInviteZh);
+  const enReady = en.main.includes(CLOSING_EN) && en.main.includes(VIDEO_LINE_EN);
+  const zhReady = zh.main.includes(CLOSING_ZH) && zh.main.includes(VIDEO_LINE_ZH);
+
+  if (!enReady) {
+    if (enInvites.length !== 1) return { ok: false, reason: '英文正文找不到唯一可替換的報價邀請段落' };
+    enParts = enParts.flatMap(part => part === enInvites[0]
+      ? [VIDEO_LINE_EN + '\n' + VIDEO_URL, CLOSING_EN]
+      : [part]);
+  } else if (!en.main.includes(VIDEO_URL)) {
+    enParts = enParts.map(part => part === VIDEO_LINE_EN ? VIDEO_LINE_EN + '\n' + VIDEO_URL : part);
+  }
+
+  if (!zhReady) {
+    if (zhInvites.length !== 1) return { ok: false, reason: '中文全文找不到唯一可替換的報價邀請段落' };
+    zhParts = zhParts.flatMap(part => part === zhInvites[0]
+      ? [VIDEO_LINE_ZH + '\n' + VIDEO_URL, CLOSING_ZH]
+      : [part]);
+  } else if (!zh.main.includes(VIDEO_URL)) {
+    zhParts = zhParts.map(part => part === VIDEO_LINE_ZH ? VIDEO_LINE_ZH + '\n' + VIDEO_URL : part);
+  }
+
+  const nextEn = enParts.join('\n\n') + '\n\n' + en.signature;
+  const nextZh = zhParts.join('\n\n') + '\n\n' + zh.signature;
+  if (!alreadyNewFormat(nextEn, nextZh)) return { ok: false, reason: '改寫後仍不符合新格式' };
+  const changed = nextEn !== String(draft.body_en || '').replace(/\r\n/g, '\n').trim()
+    || nextZh !== String(draft.body_zh || '').replace(/\r\n/g, '\n').trim()
+    || Boolean(draft.photo_id || draft.photo_filename || draft.photo_reason);
+  return { ok: true, changed, body_en: nextEn, body_zh: nextZh };
 }
 
 export { AI_MODEL };

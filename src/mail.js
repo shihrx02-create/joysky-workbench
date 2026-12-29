@@ -2,7 +2,7 @@
  * Workbench mail drafts, send queue, and mail-worker RPC.
  * Protocol matches joysky-confirmed-mail: HMAC joysky-worker-v1 + access token.
  */
-import { generateDraftContent, restrictedReason, validateDraft, pickContact, applyPhotoToDraft, insertPhotoSentence, PHOTO_SENTENCE_EN, PHOTO_SENTENCE_ZH } from './draft.js';
+import { generateDraftContent, restrictedReason, validateDraft, pickContact, applyPhotoToDraft, insertPhotoSentence, rewriteDraftFormat, renderOutreachHtml, PHOTO_SENTENCE_EN, PHOTO_SENTENCE_ZH, CLOSING_EN, VIDEO_LINE_EN, CARD_PATH, BROCHURE_PATH, BROCHURE_FILENAME, CARD_CID } from './draft.js';
 import { WORK_PHOTOS, getWorkPhoto, publicWorkPhoto, selectWorkPhoto } from './work-photos.js';
 const MAIL_PATH = '/api/mail-worker';
 const SENDER = 'hebe@joy-sky.com.tw';
@@ -261,10 +261,10 @@ export async function handleSendApi(request, env, prospectId) {
   if (!validRecipient(recipient)) return json({ error: '收件者 Email 格式不正確' }, 400);
   if (!validSubject(subject)) return json({ error: '主旨不可空白、不可換行，且最多 200 字' }, 400);
   if (!validBody(mailBody)) return json({ error: '英文正文不可空白，且最多 20000 字' }, 400);
-  const photo = draft.photo_id ? getWorkPhoto(draft.photo_id) : null;
-  if (draft.photo_id && !photo) return json({ error: '草稿上的久翔成品圖已不存在' }, 400);
-  if (photo && !mailBody.includes(PHOTO_SENTENCE_EN)) return json({ error: '已選擇成品圖，英文正文需包含照片句子' }, 400);
-  if (!photo && /attached photo shows/i.test(mailBody)) return json({ error: '沒有附上久翔成品圖，英文正文不應寫照片句子' }, 400);
+  if (/attached photo shows/i.test(mailBody)) return json({ error: '請先改成新的開發信格式，再確認寄出' }, 400);
+  if (!mailBody.includes(VIDEO_LINE_EN) || !mailBody.includes(CLOSING_EN)) {
+    return json({ error: '草稿尚未改成新的開發信格式，請先更新草稿' }, 400);
+  }
 
   const fingerprint = draftFingerprint(recipient, subject, mailBody);
   const { results: existing } = await env.DB.prepare(
@@ -295,8 +295,8 @@ export async function handleSendApi(request, env, prospectId) {
     version: 1,
     created_at: now,
     confirmed_at: now,
-    photo_id: photo ? photo.id : null,
-    photo_filename: photo ? photo.filename : null,
+    photo_id: null,
+    photo_filename: null,
   };
   await env.DB.prepare(`
     INSERT INTO mail_jobs (
@@ -389,13 +389,8 @@ async function claimJob(db) {
       expires_at: row.expires_at,
       subject: row.subject,
       body: row.body,
-      // Extra fields are ignored by the currently deployed mail worker.
-      // The updated worker fetches the image with a separate attachment RPC.
-      attachment: row.photo_id ? {
-        photo_id: row.photo_id,
-        filename: row.photo_filename || (row.photo_id + '.jpg'),
-        content_type: 'image/jpeg',
-      } : null,
+      // The mail worker fetches the card image, HTML, and brochure with a separate assets RPC.
+      assets: { required: true },
     },
   };
 }
@@ -454,14 +449,90 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-async function readWorkPhotoBytes(env, filename) {
+async function readAssetBytes(env, path, { maxBytes, jpeg = false, pdf = false } = {}) {
   if (!env.ASSETS || typeof env.ASSETS.fetch !== 'function') return null;
-  const response = await env.ASSETS.fetch(new Request('https://assets.local/work-photos/' + filename));
+  const response = await env.ASSETS.fetch(new Request('https://assets.local' + path));
   if (!response.ok) return null;
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.length < 4 || bytes.length > MAX_ATTACHMENT_BYTES) return null;
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+  if (bytes.length < 4 || (maxBytes && bytes.length > maxBytes)) return null;
+  if (jpeg && (bytes[0] !== 0xff || bytes[1] !== 0xd8)) return null;
+  if (pdf && !(bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) return null;
   return bytes;
+}
+
+async function readWorkPhotoBytes(env, filename) {
+  return readAssetBytes(env, '/work-photos/' + filename, { maxBytes: MAX_ATTACHMENT_BYTES, jpeg: true });
+}
+
+async function mailAssetsForClaim(env, body) {
+  const jobId = body && body.job_id;
+  const claimToken = body && body.claim_token;
+  if (!UUID_V4.test(jobId || '') || !HEX64.test(claimToken || '')) {
+    return json({ ok: false, error: 'INVALID_ATTACHMENT_REQUEST' }, 400);
+  }
+  const row = await env.DB.prepare('SELECT * FROM mail_jobs WHERE id = ?').bind(jobId).first();
+  if (!row || row.claim_token !== claimToken || row.state !== 'claimed') {
+    return json({ ok: false, error: 'CLAIM_MISMATCH' }, 409);
+  }
+  const card = await readAssetBytes(env, CARD_PATH, { maxBytes: MAX_ATTACHMENT_BYTES, jpeg: true });
+  const brochure = await readAssetBytes(env, BROCHURE_PATH, { maxBytes: 2 * 1024 * 1024, pdf: true });
+  if (!card || !brochure) return json({ ok: false, error: 'MAIL_ASSETS_UNAVAILABLE' }, 503);
+  const text = String(row.body || '');
+  return json({
+    ok: true,
+    text,
+    html: renderOutreachHtml(text),
+    card: {
+      filename: 'joysky-selected-components.jpg',
+      content_type: 'image/jpeg',
+      content_id: CARD_CID,
+      bytes: card.length,
+      base64: bytesToBase64(card),
+    },
+    brochure: {
+      filename: BROCHURE_FILENAME,
+      content_type: 'application/pdf',
+      bytes: brochure.length,
+      base64: bytesToBase64(brochure),
+    },
+  });
+}
+
+async function migrateDraftFormat(env) {
+  const { results } = await env.DB.prepare(`
+    SELECT d.prospect_id, d.body_en, d.body_zh, d.photo_id, d.photo_filename, d.photo_reason, d.skip_reason
+    FROM drafts d
+    WHERE NOT EXISTS (
+      SELECT 1 FROM mail_jobs j
+      WHERE j.prospect_id = d.prospect_id
+        AND j.state IN ('queued', 'claimed', 'sent', 'unknown')
+    )
+  `).all();
+  const counts = { rewritten: 0, unchanged: 0, skipped: 0, failed: 0 };
+  const unrewritten = [];
+  const now = new Date().toISOString();
+  for (const row of results || []) {
+    if (row.skip_reason || !row.body_en) {
+      counts.skipped += 1;
+      continue;
+    }
+    const rewritten = rewriteDraftFormat(row);
+    if (!rewritten.ok) {
+      counts.failed += 1;
+      unrewritten.push({ prospect_id: row.prospect_id, reason: rewritten.reason });
+      continue;
+    }
+    if (!rewritten.changed) {
+      counts.unchanged += 1;
+      continue;
+    }
+    await env.DB.prepare(`
+      UPDATE drafts SET body_en=?, body_zh=?, photo_id=NULL, photo_filename=NULL, photo_reason=NULL, updated_at=?
+      WHERE prospect_id=?
+    `).bind(rewritten.body_en, rewritten.body_zh, now, row.prospect_id).run();
+    counts.rewritten += 1;
+  }
+  return json({ ok: true, counts, unrewritten });
 }
 
 async function attachmentForClaim(env, body) {
@@ -509,8 +580,8 @@ export async function handleMailWorkerRpc(request, env) {
     if (!mailEnabled(env)) return json({ ok: true, job: null, mail_enabled: false });
     return json({ ok: true, ...(await claimJob(env.DB)) });
   }
-  if (operation === 'attachment') {
-    return attachmentForClaim(env, body);
+  if (operation === 'attachment' || operation === 'mail_assets') {
+    return mailAssetsForClaim(env, body);
   }
   if (operation === 'report') {
     return reportJob(env.DB, body);
@@ -673,6 +744,10 @@ export async function handleMailWorkspaceApi(request, env, url) {
       draft_status: workspaceStatus(draft, jobs[0] || null),
       validation: draft && draft.body_en ? validateDraft(draft, pickContact(prospect)) : { ok: true, issues: [] },
     });
+  }
+
+  if (path === '/api/mail-workspace/migrate-format' && request.method === 'POST') {
+    return migrateDraftFormat(env);
   }
 
   if (path === '/api/mail-workspace/backfill-photos' && request.method === 'POST') {
