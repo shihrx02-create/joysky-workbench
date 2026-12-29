@@ -36,16 +36,14 @@ JOYSKY_SITE_ACCESS_TOKEN=請換成郵件 Worker 存取權杖
 
 審核通過後，公司會出現在「寄信工作區」。若尚無草稿，系統會自動產生開發信草稿，但不會自動排隊或寄出。已存在的草稿不會被自動覆寫。使用者可修改後儲存，或按「重新產生草稿」。只有按下「確認寄出」且在對話框再次確認後，才會排入寄送佇列。
 
-草稿依使用者提供的開發信規格產生：溫暖的供應商自我介紹、固定材料排列、邀請提供圖面與預估數量，以及完整公司署名。英文是實際寄出內容；中文全文只供 Grace 審核。工作區會做規格檢查，並標示不符項目。
+草稿依使用者提供的開發信規格產生：溫暖的供應商自我介紹、固定材料排列、影片介紹行、第二供應來源結語，以及完整公司署名。英文是實際寄出內容；中文全文只供 Grace 審核。工作區會做規格檢查，並標示不符項目。寄出時會把草稿正文轉成 HTML，內嵌產品卡片圖，並附上 `JoySky_Capabilities.pdf`。
 
 若公司資料含武器等限制用語，會略過自動草稿並顯示原因。
 
-審核通過並產生草稿時，系統會從久翔官網成品照片庫自動選一張相關加工照片，並在寄信工作區顯示照片與中文理由。可以更換或移除。只有實際附上照片時，英文與中文才會寫照片句子。照片庫說明見 `docs/work-photos.md`。照片以 Workers static assets 提供，不需要 R2。
-
-既有已通過草稿可在部署後補選照片：
+既有尚未排隊或寄出的草稿，可在部署後改成新格式：
 
 ```bash
-curl -X POST "https://joysky-workbench1.shihrx02.workers.dev/api/mail-workspace/backfill-photos" \
+curl -X POST "https://joysky-workbench1.shihrx02.workers.dev/api/mail-workspace/migrate-format" \
   -H "X-Workbench-Key: $WORKBENCH_PASSWORD"
 ```
 

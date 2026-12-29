@@ -56,9 +56,27 @@ export function validAttachment(attachment) {
     return false;
   }
 }
+function validMailAssets(job) {
+  const card = job && job.card;
+  const brochure = job && job.brochure;
+  if (!card || !brochure || typeof job.html !== 'string' || !job.html.includes('cid:')) return false;
+  if (card.content_type !== 'image/jpeg' || typeof card.base64 !== 'string' || typeof card.content_id !== 'string') return false;
+  if (brochure.filename !== 'JoySky_Capabilities.pdf' || brochure.content_type !== 'application/pdf' || typeof brochure.base64 !== 'string') return false;
+  try {
+    const cardBytes = decodeBase64(card.base64);
+    const pdfBytes = decodeBase64(brochure.base64);
+    if (cardBytes.length < 4 || cardBytes.length > MAX_ATTACHMENT_BYTES) return false;
+    if (cardBytes[0] !== 0xff || cardBytes[1] !== 0xd8) return false;
+    if (pdfBytes.length < 5 || pdfBytes[0] !== 0x25 || pdfBytes[1] !== 0x50 || pdfBytes[2] !== 0x44 || pdfBytes[3] !== 0x46) return false;
+    if (!job.html.includes('cid:' + card.content_id)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 export function message(job, now = Date.now()) {
   if (!validJob(job, now)) fail('INVALID_OR_EXPIRED_JOB');
-  if (job.attachment && !validAttachment(job.attachment)) fail('INVALID_ATTACHMENT');
+  if (!validMailAssets(job)) fail('INVALID_ATTACHMENT');
   // Keep each encoded-word below RFC 2047's 75-character limit, without splitting Unicode characters.
   const words = [];
   let chunk = '';
@@ -67,32 +85,46 @@ export function message(job, now = Date.now()) {
     chunk += char;
   }
   if (chunk) words.push(chunk);
-  const subject = words.map(word => `=?UTF-8?B?${base64(textEncoder.encode(word))}?=`).join('\r\n ');
-  const normalizedBody = job.body.replace(/\r\n|\r|\n/g, '\r\n');
-  const headers = [
+  const subject = /[^\x20-\x7e]/.test(job.subject)
+    ? words.map(word => `=?UTF-8?B?${base64(textEncoder.encode(word))}?=`).join('\r\n ')
+    : job.subject;
+  const plain = String(job.text || job.body).replace(/\r\n|\r|\n/g, '\r\n');
+  const html = String(job.html).replace(/\r\n|\r|\n/g, '\r\n');
+  const id = job.id.replace(/-/g, '');
+  const mixed = 'joysky_mix_' + id;
+  const related = 'joysky_rel_' + id;
+  const alternative = 'joysky_alt_' + id;
+  return [
     `From: <${SENDER}>`, `To: <${job.recipient}>`, `Subject: ${subject}`,
     `Date: ${new Date(now).toUTCString()}`, `Message-ID: <${job.id}@joy-sky.com.tw>`,
     'MIME-Version: 1.0',
-  ];
-  if (!job.attachment) {
-    return [
-      ...headers, 'Content-Type: text/plain; charset=UTF-8',
-      'Content-Transfer-Encoding: base64', '', wrappedBase64(normalizedBody), '',
-    ].join('\r\n');
-  }
-  const boundary = 'joysky_' + job.id.replace(/-/g, '');
-  return [
-    ...headers, `Content-Type: multipart/mixed; boundary="${boundary}"`, '',
-    `--${boundary}`,
+    `Content-Type: multipart/mixed; boundary="${mixed}"`, '',
+    `--${mixed}`,
+    `Content-Type: multipart/related; boundary="${related}"`, '',
+    `--${related}`,
+    `Content-Type: multipart/alternative; boundary="${alternative}"`, '',
+    `--${alternative}`,
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64', '',
-    wrappedBase64(normalizedBody),
-    `--${boundary}`,
-    `Content-Type: image/jpeg; name="${job.attachment.filename}"`,
+    wrappedBase64(plain),
+    `--${alternative}`,
+    'Content-Type: text/html; charset=UTF-8',
+    'Content-Transfer-Encoding: base64', '',
+    wrappedBase64(html),
+    `--${alternative}--`, '',
+    `--${related}`,
+    `Content-Type: image/jpeg; name="${job.card.filename || 'joysky-selected-components.jpg'}"`,
     'Content-Transfer-Encoding: base64',
-    `Content-Disposition: attachment; filename="${job.attachment.filename}"`, '',
-    wrapBase64(job.attachment.base64),
-    `--${boundary}--`, '',
+    `Content-ID: <${job.card.content_id}>`,
+    'Content-Disposition: inline; filename="joysky-selected-components.jpg"', '',
+    wrapBase64(job.card.base64),
+    `--${related}--`, '',
+    `--${mixed}`,
+    'Content-Type: application/pdf; name="JoySky_Capabilities.pdf"',
+    'Content-Transfer-Encoding: base64',
+    'Content-Disposition: attachment; filename="JoySky_Capabilities.pdf"', '',
+    wrapBase64(job.brochure.base64),
+    `--${mixed}--`, '',
   ].join('\r\n');
 }
 async function bounded(promise, end) {
@@ -295,11 +327,12 @@ export async function runScheduled(env, io) {
   if (!job || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(job.id) || !/^[0-9a-f]{64}$/.test(job.claim_token)) return { state: 'unknown', code: 'INVALID_CLAIM_RESPONSE' };
   let sendJob = job;
   let attachmentError = null;
-  if (validJob(job) && job.sender === SENDER && job.attachment && job.attachment.photo_id) {
+  if (validJob(job) && job.sender === SENDER) {
     try {
-      const fetched = await rpc({ operation: 'attachment', job_id: job.id, claim_token: job.claim_token }, env, io, 600000);
-      if (!fetched || fetched.ok !== true || !validAttachment(fetched.attachment)) attachmentError = 'ATTACHMENT_UNAVAILABLE';
-      else sendJob = { ...job, attachment: fetched.attachment };
+      const fetched = await rpc({ operation: 'mail_assets', job_id: job.id, claim_token: job.claim_token }, env, io, 4000000);
+      if (!fetched || fetched.ok !== true) attachmentError = 'ATTACHMENT_UNAVAILABLE';
+      else sendJob = { ...job, text: fetched.text || job.body, html: fetched.html, card: fetched.card, brochure: fetched.brochure };
+      if (!attachmentError && !validMailAssets(sendJob)) attachmentError = 'ATTACHMENT_UNAVAILABLE';
     } catch {
       attachmentError = 'ATTACHMENT_UNAVAILABLE';
     }

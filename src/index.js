@@ -138,9 +138,9 @@ export default {
       return new Response(null, { headers: CORS });
     }
 
-    if (path.startsWith('/work-photos/') && request.method === 'GET') {
+    if ((path.startsWith('/work-photos/') || path.startsWith('/mail-assets/')) && request.method === 'GET') {
       if (!env.ASSETS || typeof env.ASSETS.fetch !== 'function') {
-        return new Response('Photo library unavailable', { status: 503 });
+        return new Response('Mail asset unavailable', { status: 503 });
       }
       return env.ASSETS.fetch(request);
     }
@@ -463,15 +463,10 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
             <div class="full"><label>主旨</label><input id="m-subject" maxlength="80"></div>
             <div class="full"><label>英文正文（實際寄出）</label><textarea id="m-body" rows="22"></textarea></div>
             <div class="full"><label>中文全文（供審核，不會寄出）</label><textarea id="m-zh" rows="18"></textarea></div>
-            <div class="full" id="m-photo-box">
-              <label>久翔成品圖（只附久翔自己的加工照片）</label>
-              <div id="m-photo-preview" style="margin:8px 0"></div>
-              <div id="m-photo-reason" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                <select id="m-photo-select" style="min-width:240px"></select>
-                <button class="btn btn-ghost" id="btn-mail-photo" type="button">更換照片</button>
-                <button class="btn btn-ghost" id="btn-mail-photo-remove" type="button">移除照片</button>
-              </div>
+            <div class="full" id="m-preview-box">
+              <label>寄出預覽（收件者看到的格式）</label>
+              <div id="m-preview" style="margin:8px 0;padding:14px;border:1px solid var(--border);border-radius:8px;background:#fff;font-family:Arial,Calibri,sans-serif;font-size:14px;line-height:1.5;color:#1f2933"></div>
+              <div id="m-attach" style="font-size:12px;color:var(--muted)">附件：JoySky_Capabilities.pdf</div>
             </div>
             <div class="full" id="m-validation" style="font-size:12px;color:#92400e"></div>
           </div>
@@ -1058,7 +1053,7 @@ async function openMailItem(id){
     document.getElementById('m-subject').value=draft.subject||'';
     document.getElementById('m-body').value=draft.body_en||'';
     document.getElementById('m-zh').value=draft.body_zh||'';
-    renderMailPhoto(data);
+    renderMailPreview(draft.body_en||'');
     const validation=data.validation||{ok:true,issues:[]};
     const box=document.getElementById('m-validation');
     if(validation.ok){box.style.color='#166534';box.textContent=draft.body_en?'草稿符合開發信規格':'';}
@@ -1066,30 +1061,29 @@ async function openMailItem(id){
     renderSendHistory(data.sends||[]);
   }catch(e){toast(e.message)}
 }
-function renderMailPhoto(data){
-  const draft=(data&&data.draft)||{};
-  const photo=draft.photo||null;
-  const preview=document.getElementById('m-photo-preview');
-  const reason=document.getElementById('m-photo-reason');
-  const select=document.getElementById('m-photo-select');
-  const library=(data&&data.photo_library)||[];
-  select.innerHTML=library.map(item=>'<option value="'+attr(item.id)+'"'+(photo&&photo.id===item.id?' selected':'')+'>'+esc(item.title_zh||item.id)+'</option>').join('');
-  if(photo&&photo.url){
-    preview.innerHTML='<img src="'+attr(photo.url)+'" alt="'+attr(photo.title_zh||'久翔成品圖')+'" style="max-width:280px;border:1px solid var(--border);border-radius:8px;background:#fff">';
-    reason.textContent=draft.photo_reason||'';
-  }else{
-    preview.innerHTML='<div style="color:var(--muted);font-size:12px">這封信目前不附照片</div>';
-    reason.textContent='';
-  }
-}
-async function changeMailPhoto(remove){
-  if(!mailCur)return;
-  const photoId=remove?'':document.getElementById('m-photo-select').value;
-  try{
-    await api('PUT','/mail-workspace/'+encodeURIComponent(mailCur)+'/photo',{photo_id:photoId||null});
-    toast(remove?'已移除照片':'已更換照片');
-    await openMailItem(mailCur);
-  }catch(e){toast(e.message)}
+function renderMailPreview(body){
+  const preview=document.getElementById('m-preview');
+  if(!preview)return;
+  const text=String(body||'').replace(/\\r\\n/g,'\\n').trim();
+  const signAt=text.search(/\\nBest regards,/);
+  const main=signAt>=0?text.slice(0,signAt).trim():text;
+  const signature=signAt>=0?text.slice(signAt).trim():'';
+  const blocks=main.split(/\\n{2,}/).map(part=>part.trim()).filter(Boolean);
+  let html='';
+  let card=false;
+  const cardHtml='<p style="margin:18px 0"><img src="/mail-assets/joysky-selected-components.jpg" alt="JoySky Precision – selected CNC components" style="display:block;width:100%;max-width:600px;height:auto;border:0"></p>';
+  blocks.forEach(block=>{
+    const lines=block.split('\\n').map(line=>line.trim()).filter(Boolean);
+    if(lines[0]==='▶ Discover JoySky Precision in 48 seconds'){
+      if(!card){html+=cardHtml;card=true}
+      html+='<p style="margin:0 0 14px"><a href="https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing" target="_blank" rel="noopener">▶ Discover JoySky Precision in 48 seconds</a></p>';
+      return;
+    }
+    html+='<p style="margin:0 0 14px">'+lines.map(esc).join('<br>')+'</p>';
+  });
+  if(!card)html+=cardHtml;
+  if(signature)html+='<p style="margin:18px 0 0">'+signature.split('\\n').map(esc).join('<br>')+'</p>';
+  preview.innerHTML=html||'<div style="color:var(--muted);font-size:12px">尚無草稿可預覽</div>';
 }
 async function saveMailDraft(options){
   if(!mailCur)return false;
@@ -1180,8 +1174,6 @@ document.getElementById('btn-review-view').onclick=()=>setView('review');
 document.getElementById('btn-mail-view').onclick=()=>setView('mail');
 document.getElementById('mail-tabs').onclick=e=>{if(e.target.classList.contains('tab')){document.querySelectorAll('#mail-tabs .tab').forEach(t=>t.classList.remove('active'));e.target.classList.add('active');mailFilter=e.target.dataset.ms;loadMailWorkspace()}};
 document.getElementById('btn-mail-save').onclick=saveMailDraft;
-document.getElementById('btn-mail-photo').onclick=()=>changeMailPhoto(false);
-document.getElementById('btn-mail-photo-remove').onclick=()=>changeMailPhoto(true);
 document.getElementById('btn-mail-regen').onclick=regenMailDraft;
 document.getElementById('btn-mail-send').onclick=openSendConfirm;
 document.getElementById('btn-send-cancel').onclick=()=>document.getElementById('send-modal').classList.add('hidden');

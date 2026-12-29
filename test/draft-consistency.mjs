@@ -1,25 +1,41 @@
 /**
- * Outreach drafts must not mention consistency of dimensions or appearance.
+ * Outreach drafts must use the new closing and must not mention the old photo sentence.
  * Usage: node test/draft-consistency.mjs
  */
-import { templateDraft, validateDraft, applyPhotoToDraft, MATERIALS } from '../src/draft.js';
+import {
+  templateDraft,
+  validateDraft,
+  rewriteDraftFormat,
+  renderOutreachHtml,
+  MATERIALS,
+  CLOSING_EN,
+  VIDEO_LINE_EN,
+  VIDEO_URL,
+  CARD_CID,
+} from '../src/draft.js';
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 
 const contact = { name: 'Ada Buyer', title: 'Purchasing', email: 'ada@example.test' };
-const draft = applyPhotoToDraft(templateDraft({}, contact), {}, {
-  photo: { id: 'turned-stainless-group', filename: 'turned-stainless-group.jpg' },
-  reason_zh: 'test',
-});
+const draft = templateDraft({}, contact);
 assert(draft.body_en.includes('We work with ' + MATERIALS + '.'), 'English materials sentence should end at plastics');
 assert(!/consistent dimensions|dimensions and appearance/i.test(draft.body_en), 'English template still mentions consistency');
+assert(draft.body_en.includes(VIDEO_LINE_EN) && draft.body_en.includes(VIDEO_URL), 'English template missing video line');
+assert(draft.body_en.includes(CLOSING_EN), 'English template missing new closing');
+assert(!draft.body_en.includes('The attached photo shows'), 'English template still mentions the photo');
 assert(draft.body_zh.includes('我們加工鋁、黃銅、不鏽鋼、鋼與塑膠。'), 'Chinese materials sentence should end at 塑膠');
 assert(!draft.body_zh.includes('尺寸與外觀的一致性'), 'Chinese template still mentions consistency');
+assert(!draft.body_zh.includes('附圖展示我們加工過的例子。'), 'Chinese template still mentions the photo');
 
 const clean = validateDraft(draft, contact);
 assert(clean.ok, 'updated template should pass validation: ' + JSON.stringify(clean.issues));
+
+const html = renderOutreachHtml(draft.body_en);
+assert(html.includes('cid:' + CARD_CID), 'HTML missing card CID');
+assert(html.includes('JoySky Precision – selected CNC components'), 'HTML missing card alt text');
+assert(html.includes('href="' + VIDEO_URL + '"'), 'HTML missing video link');
 
 const flagged = validateDraft({
   ...draft,
@@ -35,5 +51,53 @@ const flagged = validateDraft({
 assert(!flagged.ok, 'validator should reject consistency wording');
 assert(flagged.issues.some(issue => issue.includes('英文正文不應提到尺寸或外觀一致性')), 'missing English consistency issue');
 assert(flagged.issues.some(issue => issue.includes('中文全文不應提到尺寸與外觀的一致性')), 'missing Chinese consistency issue');
+
+const legacy = rewriteDraftFormat({
+  body_en: [
+    'Dear Ada Buyer,',
+    '',
+    'Good day! This is Grace from JoySky Precision in Taiwan, a manufacturer of custom CNC-turned and milled components.',
+    '',
+    'We work with aluminum, brass, stainless steel, steel, and plastics.',
+    '',
+    'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
+    '',
+    'The attached photo shows a few examples of our machining work.',
+    '',
+    'If you have any parts for which you are exploring new suppliers, we would appreciate the chance to review your drawings and estimated quantities and provide a quotation.',
+    '',
+    'Best regards,',
+    'Grace',
+    'JoySky Precision Co., Ltd',
+    'Address: No. 636, Huanqiu Rd., Luzhu Dist., Kaohsiung City 821, Taiwan',
+    'Tel: +886-7-697-0999 ext:3115',
+    'Fax: +886-7-697-5353',
+    'Email: joysky@joy-sky.com.tw',
+    'http://www.joy-sky.com.tw',
+  ].join('\n'),
+  body_zh: [
+    'Ada Buyer 您好，',
+    '',
+    '您好！我是台灣 JoySky Precision 的 Grace。我們製造客製的 CNC 車銑零件。',
+    '',
+    '我們加工鋁、黃銅、不鏽鋼、鋼與塑膠。',
+    '',
+    '我們樂意支援貴公司後續專案，或作為現有零件的另一個供應來源。',
+    '',
+    '附圖展示我們加工過的例子。',
+    '',
+    '若有正在尋找新供應商的零件，歡迎提供圖面與預估數量，讓我們有機會報價。',
+    '',
+    'Best regards,',
+    'Grace',
+  ].join('\n'),
+  photo_id: 'turned-stainless-group',
+});
+assert(legacy.ok && legacy.changed, 'legacy draft should rewrite: ' + JSON.stringify(legacy));
+assert(legacy.body_en.includes(CLOSING_EN) && !legacy.body_en.includes('The attached photo shows'), 'legacy English rewrite failed');
+assert(validateDraft({ ...draft, body_en: legacy.body_en, body_zh: legacy.body_zh }, contact).ok, 'rewritten draft should validate');
+
+const again = rewriteDraftFormat({ body_en: legacy.body_en, body_zh: legacy.body_zh });
+assert(again.ok && again.changed === false, 'rewrite should be idempotent');
 
 console.log(JSON.stringify({ ok: true }, null, 2));

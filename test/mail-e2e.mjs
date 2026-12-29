@@ -75,7 +75,29 @@ const draft = await api('PUT', '/api/prospects/' + prospectId + '/draft', {
   contact_email: 'ada.buyer@example.test',
   recipient: 'ada.buyer@example.test',
   subject: 'JoySky precision parts for Mail E2E Co',
-  body_en: 'Hello Ada,\n\nWe machine precision metal parts.\n',
+  body_en: [
+    'Hello,',
+    '',
+    'Good day! This is Grace from JoySky Precision in Taiwan, a manufacturer of custom CNC-turned and milled components.',
+    '',
+    'We work with aluminum, brass, stainless steel, steel, and plastics.',
+    '',
+    'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
+    '',
+    '▶ Discover JoySky Precision in 48 seconds',
+    'https://drive.google.com/file/d/12vuoQQsUPfkLKf_8ocy70TlwRrYcvWXp/view?usp=sharing',
+    '',
+    "If you're considering a second source for your machined components, I'd be happy to review your drawings and provide a quotation.",
+    '',
+    'Best regards,',
+    'Grace',
+    'JoySky Precision Co., Ltd',
+    'Address: No. 636, Huanqiu Rd., Luzhu Dist., Kaohsiung City 821, Taiwan',
+    'Tel: +886-7-697-0999 ext:3115',
+    'Fax: +886-7-697-5353',
+    'Email: joysky@joy-sky.com.tw',
+    'http://www.joy-sky.com.tw',
+  ].join('\n'),
   body_zh: '內部備註，不應寄出',
 });
 assert(draft.status === 200, 'save draft failed: ' + JSON.stringify(draft));
@@ -104,7 +126,7 @@ const io = {
     smtpCalls += 1;
     assert(job.recipient === 'ada.buyer@example.test', 'claimed recipient mismatch');
     assert(job.sender === 'hebe@joy-sky.com.tw', 'claimed sender mismatch');
-    assert(job.body.includes('precision metal parts'), 'claimed body mismatch');
+    assert(job.body.includes('second source for your machined components'), 'claimed body mismatch');
     assert(!String(job.body).includes('內部備註'), 'Chinese note must not be sent');
     return { state: 'accepted', code: 'SMTP_ACCEPTED' };
   },
