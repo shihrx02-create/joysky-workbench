@@ -40,11 +40,21 @@ assert(html.includes('cid:' + CARD_CID), 'HTML missing card CID');
 assert(html.includes('JoySky Precision – selected CNC components'), 'HTML missing card alt text');
 assert(html.includes('href="' + VIDEO_URL + '"'), 'HTML missing video link');
 assert(!html.includes('>' + VIDEO_URL + '<'), 'HTML should not show the raw video URL');
+assert(html.includes('font-weight:bold') && html.includes('font-size:15px') && html.includes('color:#1a5fb4'), 'HTML video link should be bold, 15px, brand blue');
+const videoAt = html.indexOf('▶ Discover JoySky Precision in 48 seconds');
+const cardAt = html.indexOf('cid:' + CARD_CID);
+const closingAt = html.indexOf(CLOSING_EN);
+const signAt = html.indexOf('Best regards,');
+assert(videoAt >= 0 && cardAt > videoAt && closingAt > cardAt && signAt > closingAt, 'HTML order should be video line, then card, then closing, then signature');
+const cardBlock = html.slice(html.lastIndexOf('<p', cardAt), html.indexOf('</p>', cardAt) + 4);
+assert(cardBlock.includes('<img') && !cardBlock.includes('<a '), 'card image must not be a link');
 const plain = renderOutreachText(draft.body_en + '\n' + VIDEO_URL);
 assert(plain.includes(VIDEO_LINE_EN + ': ' + VIDEO_URL), 'plain text should put the video URL on the video line');
 assert(!plain.split('\n').includes(VIDEO_URL), 'plain text should not keep a standalone video URL line');
+assert(plain.indexOf(VIDEO_LINE_EN) < plain.indexOf(CLOSING_EN), 'plain text order should stay video line then closing');
 const legacyWithUrl = renderOutreachHtml(draft.body_en.replace(VIDEO_LINE_EN, VIDEO_LINE_EN + '\n' + VIDEO_URL));
 assert(!legacyWithUrl.includes('>' + VIDEO_URL + '<'), 'HTML should swallow a following raw video URL');
+assert(legacyWithUrl.indexOf('cid:' + CARD_CID) > legacyWithUrl.indexOf('▶ Discover JoySky Precision in 48 seconds'), 'legacy HTML should still place the card after the video line');
 
 const flagged = validateDraft({
   ...draft,
