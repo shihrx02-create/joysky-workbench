@@ -769,7 +769,47 @@ export async function handleMailWorkspaceApi(request, env, url) {
     return json({ draft: result.draft, skipped: result.skipped || null, sends: jobs.map(publicJob) });
   }
 
+  const removeMatch = path.match(/^\/api\/mail-workspace\/([^/]+)\/remove$/);
+  if (removeMatch && request.method === 'POST') {
+    return removeFromMailWorkspace(env, decodeURIComponent(removeMatch[1]), await request.json().catch(() => ({})));
+  }
+
   return json({ error: 'Not found' }, 404);
+}
+
+function appendReviewNote(existing, line) {
+  const prev = String(existing || '').trim();
+  return prev ? prev + '\n' + line : line;
+}
+
+async function removeFromMailWorkspace(env, prospectId, body) {
+  const row = await env.DB.prepare('SELECT * FROM prospects WHERE prospect_id = ?').bind(prospectId).first();
+  if (!row) return json({ error: 'Not found' }, 404);
+  if (row.review_status !== 'approved') return json({ error: '尚未通過審核' }, 400);
+
+  const jobs = await listJobs(env.DB, prospectId);
+  const blocked = (jobs || []).find(job => ACTIVE_SEND_STATES.includes(job.state));
+  if (blocked) {
+    return json({ error: '這家公司已有寄送紀錄，不能從寄信工作區移除', job: publicJob(blocked) }, 409);
+  }
+
+  const now = new Date().toISOString();
+  const date = now.slice(0, 10);
+  const reason = String((body && body.reason) || '').trim();
+  const line = reason ? ('寄信前移除：' + date + ' ' + reason) : ('寄信前移除：' + date);
+  const reviewNote = appendReviewNote(row.review_note, line);
+  await env.DB.prepare(`
+    UPDATE prospects SET review_status=?, review_note=?, last_updated=?
+    WHERE prospect_id=?
+  `).bind('rejected', reviewNote, now, prospectId).run();
+
+  return json({
+    ok: true,
+    prospect_id: prospectId,
+    review_status: 'rejected',
+    review_note: reviewNote,
+    last_updated: now,
+  });
 }
 
 async function updateDraftPhoto(env, prospectId, body) {
