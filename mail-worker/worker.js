@@ -2,6 +2,8 @@ import { connect } from 'cloudflare:sockets';
 export const SMTP_HOST = 'www.hibox.hinet.net';
 export const SMTP_PORT = 587;
 export const SENDER = 'hebe@joy-sky.com.tw';
+// Every outgoing message is also delivered to this mailbox as a blind copy (envelope only, no Bcc header).
+export const BCC_BACKUP = 'hebe@joy-sky.com.tw';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const textEncoder = new TextEncoder();
 
@@ -189,6 +191,10 @@ export async function smtpSession(job, password, connect, verifyOnly = false) {
     expect(await smtp.reply(), [250], 'SMTP_SENDER_REJECTED');
     await smtp.write(`RCPT TO:<${job.recipient}>\r\n`);
     expect(await smtp.reply(), [250, 251], 'SMTP_RECIPIENT_REJECTED');
+    if (BCC_BACKUP && BCC_BACKUP.toLowerCase() !== job.recipient.toLowerCase()) {
+      await smtp.write(`RCPT TO:<${BCC_BACKUP}>\r\n`);
+      await smtp.reply(); // backup copy is best-effort; never block the real send
+    }
     const content = message(job);
     stage = 'DATA_COMMAND';
     await smtp.write('DATA\r\n');
