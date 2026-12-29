@@ -1,0 +1,102 @@
+/**
+ * Local mail workspace checks: approve -> draft, no auto-queue, existing drafts kept.
+ * Usage: node test/mail-workspace.mjs
+ */
+const BASE = process.env.WORKBENCH_URL || 'http://127.0.0.1:8789';
+const PASSWORD = process.env.WORKBENCH_PASSWORD || 'local-test-password';
+
+async function api(method, path, body) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Workbench-Key': PASSWORD },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+const stamp = Date.now().toString(36);
+const approveId = 'mail-ws-approve-' + stamp;
+const keepId = 'mail-ws-keep-' + stamp;
+const skipId = 'mail-ws-skip-' + stamp;
+
+async function createProspect(id, extra = {}) {
+  const created = await api('POST', '/api/prospects', {
+    prospect_id: id,
+    company_legal_name: extra.company_legal_name || ('Workspace Co ' + id),
+    country: 'Germany',
+    website: 'https://example.test/',
+    product_name: 'Valve housing',
+    part_name: 'Housing end cap',
+    company_summary_zh: extra.company_summary_zh || '製造工業閥件。',
+    review_status: 'pending',
+    contacts: extra.contacts || [{ name: 'Ada Buyer', title: 'Purchasing Manager', email: 'ada.buyer@example.test' }],
+  });
+  assert(created.status === 201, 'create failed ' + JSON.stringify(created));
+}
+
+await createProspect(approveId);
+await createProspect(keepId);
+await createProspect(skipId, {
+  company_summary_zh: '此筆涉及武器零件，不適合開發。',
+  contacts: [{ name: 'Lee', title: 'Purchasing', email: 'lee@example.test' }],
+});
+
+const keepDraft = {
+  recipient: 'keep@example.test',
+  contact_email: 'keep@example.test',
+  subject: 'KEEP EXISTING DRAFT',
+  body_en: 'This existing draft must stay unchanged.',
+  body_zh: '既有草稿不可被覆寫。',
+};
+const savedKeep = await api('PUT', '/api/prospects/' + keepId + '/draft', keepDraft);
+assert(savedKeep.status === 200, 'seed existing draft failed');
+
+for (const id of [approveId, keepId, skipId]) {
+  const approved = await api('PUT', '/api/prospects/' + id, { review_status: 'approved' });
+  assert(approved.status === 200, 'approve failed ' + id);
+}
+
+await new Promise(r => setTimeout(r, 800));
+
+const list = await api('GET', '/api/mail-workspace');
+assert(list.status === 200, 'workspace list failed');
+const ids = (list.data.items || []).map(i => i.prospect_id);
+assert(ids.includes(approveId) && ids.includes(keepId) && ids.includes(skipId), 'approved prospects missing from workspace');
+
+let opened = await api('GET', '/api/mail-workspace/' + approveId);
+if (!opened.data.draft || !opened.data.draft.body_en) {
+  await new Promise(r => setTimeout(r, 1200));
+  opened = await api('GET', '/api/mail-workspace/' + approveId);
+}
+assert(opened.status === 200, 'open workspace item failed');
+assert(opened.data.draft && opened.data.draft.body_en, 'approve did not produce a draft');
+assert(opened.data.draft.subject === 'Precision CNC Components | JoySky Precision – Taiwan', 'subject mismatch');
+assert(opened.data.draft.body_en.includes('aluminum, brass, stainless steel, steel, and plastics'), 'materials missing');
+assert(opened.data.draft.body_en.includes('JoySky Precision Co., Ltd'), 'signature missing');
+assert(opened.data.draft.body_zh && opened.data.draft.body_zh.includes('圖面'), 'Chinese full text missing');
+assert((opened.data.sends || []).length === 0, 'approval must not queue a send');
+assert(opened.data.validation && opened.data.validation.ok === true, 'generated draft failed spec: ' + JSON.stringify(opened.data.validation));
+
+const kept = await api('GET', '/api/mail-workspace/' + keepId);
+assert(kept.data.draft.subject === 'KEEP EXISTING DRAFT', 'existing draft was overwritten');
+assert(kept.data.draft.body_en === 'This existing draft must stay unchanged.', 'existing draft body changed');
+
+const skipped = await api('GET', '/api/mail-workspace/' + skipId);
+assert(skipped.data.draft && skipped.data.draft.skip_reason, 'restricted record should be skipped');
+assert(!skipped.data.draft.body_en, 'restricted record should not get a letter');
+
+const jobs = await api('GET', '/api/prospects/' + approveId + '/draft');
+assert((jobs.data.sends || []).length === 0, 'no send should be queued automatically');
+
+console.log(JSON.stringify({
+  ok: true,
+  approveId,
+  generated_by: opened.data.draft.generated_by,
+  keep_subject: kept.data.draft.subject,
+  skip_reason: skipped.data.draft.skip_reason,
+}, null, 2));

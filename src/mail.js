@@ -2,6 +2,7 @@
  * Workbench mail drafts, send queue, and mail-worker RPC.
  * Protocol matches joysky-confirmed-mail: HMAC joysky-worker-v1 + access token.
  */
+import { generateDraftContent, restrictedReason, validateDraft, pickContact } from './draft.js';
 const MAIL_PATH = '/api/mail-worker';
 const SENDER = 'hebe@joy-sky.com.tw';
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -113,6 +114,8 @@ export async function ensureMailSchema(db) {
   await addColumnIfMissing(db, 'drafts', 'contact_email', 'TEXT');
   await addColumnIfMissing(db, 'drafts', 'recipient', 'TEXT');
   await addColumnIfMissing(db, 'drafts', 'version', 'INTEGER DEFAULT 1');
+  await addColumnIfMissing(db, 'drafts', 'generated_by', 'TEXT');
+  await addColumnIfMissing(db, 'drafts', 'skip_reason', 'TEXT');
   schemaReady = true;
 }
 
@@ -175,15 +178,16 @@ export async function handleDraftApi(request, env, prospectId) {
     const version = existing ? (Number(existing.version) || 1) + 1 : 1;
     const now = new Date().toISOString();
     await env.DB.prepare(`
-      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, photos, contact_name, contact_email, recipient, version, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, photos, contact_name, contact_email, recipient, version, generated_by, skip_reason, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(prospect_id) DO UPDATE SET
         subject=excluded.subject, body_en=excluded.body_en, body_zh=excluded.body_zh,
         contact_name=excluded.contact_name, contact_email=excluded.contact_email,
-        recipient=excluded.recipient, version=excluded.version, updated_at=excluded.updated_at
+        recipient=excluded.recipient, version=excluded.version, generated_by=excluded.generated_by,
+        skip_reason=excluded.skip_reason, updated_at=excluded.updated_at
     `).bind(
       prospectId, subject, bodyEn, bodyZh, existing ? existing.photos : null,
-      body.contact_name || null, recipient || null, recipient || null, version, now
+      body.contact_name || null, recipient || null, recipient || null, version, 'manual', null, now
     ).run();
     const draft = await getDraft(env.DB, prospectId);
     return json({ draft, sends: (await listJobs(env.DB, prospectId)).map(publicJob) });
@@ -398,4 +402,156 @@ export async function handleMailWorkerRpc(request, env) {
     return reportJob(env.DB, body);
   }
   return json({ error: 'UNKNOWN_OPERATION' }, 400);
+}
+
+function parseProspect(row) {
+  if (!row) return null;
+  const parse = (value, fallback) => {
+    if (value == null || value === '') return fallback;
+    if (typeof value !== 'string') return value;
+    try { return JSON.parse(value); } catch { return fallback; }
+  };
+  return {
+    ...row,
+    contacts: parse(row.contacts, []),
+    dedupe: parse(row.dedupe, {}),
+  };
+}
+
+function draftExists(draft) {
+  return Boolean(draft && (draft.subject || draft.body_en || draft.skip_reason));
+}
+
+function workspaceStatus(draft, job) {
+  if (draft && draft.skip_reason) return 'skipped';
+  if (job && (job.state === 'queued' || job.state === 'claimed')) return 'queued';
+  if (job && job.state === 'sent') return 'sent';
+  if (job && (job.state === 'failed' || job.state === 'unknown')) return 'failed';
+  if (draftExists(draft) && (draft.subject || draft.body_en)) return 'drafted';
+  return 'no_draft';
+}
+
+async function latestJob(db, prospectId) {
+  return db.prepare(
+    'SELECT id, prospect_id, draft_version, sender, recipient, subject, state, code, version, expires_at, created_at, claimed_at, reported_at, confirmed_at FROM mail_jobs WHERE prospect_id = ? ORDER BY created_at DESC LIMIT 1'
+  ).bind(prospectId).first();
+}
+
+export async function maybeAutoDraft(env, prospectId, { force = false } = {}) {
+  await ensureMailSchema(env.DB);
+  const row = await env.DB.prepare('SELECT * FROM prospects WHERE prospect_id = ?').bind(prospectId).first();
+  if (!row) return { error: 'Not found' };
+  const prospect = parseProspect(row);
+  if (prospect.review_status !== 'approved' && !force) return { skipped: 'not_approved' };
+
+  const existing = await getDraft(env.DB, prospectId);
+  if (!force && draftExists(existing)) return { draft: existing, kept: true };
+
+  const reason = restrictedReason(prospect);
+  const now = new Date().toISOString();
+  if (reason) {
+    if (!force && existing) return { draft: existing, kept: true };
+    await env.DB.prepare(`
+      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, contact_name, contact_email, recipient, version, generated_by, skip_reason, updated_at)
+      VALUES (?, '', '', '', NULL, NULL, NULL, 1, 'skipped', ?, ?)
+      ON CONFLICT(prospect_id) DO UPDATE SET
+        skip_reason=excluded.skip_reason, generated_by=excluded.generated_by, updated_at=excluded.updated_at
+    `).bind(prospectId, reason, now).run();
+    return { draft: await getDraft(env.DB, prospectId), skipped: reason };
+  }
+
+  const generated = await generateDraftContent(env, prospect);
+  if (generated.error) return generated;
+
+  const again = await getDraft(env.DB, prospectId);
+  if (!force && draftExists(again)) return { draft: again, kept: true };
+
+  const contact = generated.contact || {};
+  const version = again ? (Number(again.version) || 1) + 1 : 1;
+  if (force && again) {
+    await env.DB.prepare(`
+      UPDATE drafts SET subject=?, body_en=?, body_zh=?, contact_name=?, contact_email=?, recipient=?, version=?, generated_by=?, skip_reason=NULL, updated_at=?
+      WHERE prospect_id=?
+    `).bind(
+      generated.subject, generated.body_en, generated.body_zh || '',
+      contact.name || null, contact.email || null, contact.email || null,
+      version, generated.generated_by, now, prospectId
+    ).run();
+  } else {
+    await env.DB.prepare(`
+      INSERT INTO drafts (prospect_id, subject, body_en, body_zh, contact_name, contact_email, recipient, version, generated_by, skip_reason, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+      ON CONFLICT(prospect_id) DO NOTHING
+    `).bind(
+      prospectId, generated.subject, generated.body_en, generated.body_zh || '',
+      contact.name || null, contact.email || null, contact.email || null,
+      version, generated.generated_by, now
+    ).run();
+  }
+  return { draft: await getDraft(env.DB, prospectId), generated_by: generated.generated_by };
+}
+
+export async function handleMailWorkspaceApi(request, env, url) {
+  await ensureMailSchema(env.DB);
+  const path = url.pathname;
+
+  if (path === '/api/mail-workspace' && request.method === 'GET') {
+    const status = url.searchParams.get('status') || 'all';
+    const { results } = await env.DB.prepare(`
+      SELECT p.prospect_id, p.company_legal_name, p.trading_name, p.country, p.product_name, p.part_name, p.review_status
+      FROM prospects p WHERE p.review_status = 'approved'
+      ORDER BY p.last_updated DESC
+    `).all();
+    const items = [];
+    for (const row of results || []) {
+      const draft = await getDraft(env.DB, row.prospect_id);
+      const job = await latestJob(env.DB, row.prospect_id);
+      const itemStatus = workspaceStatus(draft, job);
+      if (status !== 'all' && itemStatus !== status) continue;
+      items.push({
+        ...row,
+        draft_status: itemStatus,
+        recipient: draft ? draft.recipient : null,
+        subject: draft ? draft.subject : null,
+        skip_reason: draft ? draft.skip_reason : null,
+        send_state: job ? job.state : null,
+        send_code: job ? job.code : null,
+      });
+    }
+    return json({ items, total: items.length });
+  }
+
+  const itemMatch = path.match(/^\/api\/mail-workspace\/([^/]+)$/);
+  if (itemMatch && request.method === 'GET') {
+    const id = decodeURIComponent(itemMatch[1]);
+    const row = await env.DB.prepare('SELECT * FROM prospects WHERE prospect_id = ?').bind(id).first();
+    if (!row) return json({ error: 'Not found' }, 404);
+    if (row.review_status !== 'approved') return json({ error: '尚未通過審核' }, 400);
+    let draft = await getDraft(env.DB, id);
+    if (!draftExists(draft)) {
+      await maybeAutoDraft(env, id);
+      draft = await getDraft(env.DB, id);
+    }
+    const jobs = await listJobs(env.DB, id);
+    const prospect = parseProspect(row);
+    return json({
+      prospect,
+      draft: draft || null,
+      sends: jobs.map(publicJob),
+      draft_status: workspaceStatus(draft, jobs[0] || null),
+      validation: draft && draft.body_en ? validateDraft(draft, pickContact(prospect)) : { ok: true, issues: [] },
+    });
+  }
+
+  const regenMatch = path.match(/^\/api\/mail-workspace\/([^/]+)\/regenerate$/);
+  if (regenMatch && request.method === 'POST') {
+    const id = decodeURIComponent(regenMatch[1]);
+    const result = await maybeAutoDraft(env, id, { force: true });
+    if (result.error === 'Not found') return json({ error: 'Not found' }, 404);
+    if (result.error) return json({ error: result.error }, 400);
+    const jobs = await listJobs(env.DB, id);
+    return json({ draft: result.draft, skipped: result.skipped || null, sends: jobs.map(publicJob) });
+  }
+
+  return json({ error: 'Not found' }, 404);
 }

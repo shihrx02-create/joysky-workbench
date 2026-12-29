@@ -6,3 +6,6 @@ compatibility_date = "2024-12-01"
 binding = "DB"
 database_name = "joysky-prospects"
 database_id = "72a9e756-2d5b-4ba3-ab8b-7e1dd7155e9d"
+
+[ai]
+binding = "AI"
