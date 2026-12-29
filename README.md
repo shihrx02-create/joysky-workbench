@@ -40,6 +40,17 @@ JOYSKY_SITE_ACCESS_TOKEN=請換成郵件 Worker 存取權杖
 
 若公司資料含武器等限制用語，會略過自動草稿並顯示原因。
 
+審核通過並產生草稿時，系統會從久翔官網成品照片庫自動選一張相關加工照片，並在寄信工作區顯示照片與中文理由。可以更換或移除。只有實際附上照片時，英文與中文才會寫照片句子。照片庫說明見 `docs/work-photos.md`。照片以 Workers static assets 提供，不需要 R2。
+
+既有已通過草稿可在部署後補選照片：
+
+```bash
+curl -X POST "https://joysky-workbench1.shihrx02.workers.dev/api/mail-workspace/backfill-photos" \
+  -H "X-Workbench-Key: $WORKBENCH_PASSWORD"
+```
+
+這支端點只補照片與照片句子，不改草稿其他文字。
+
 正式 D1 若還沒有草稿資料表，工作台在第一次使用時會執行 `CREATE TABLE IF NOT EXISTS`。也可以手動執行：
 
 ```bash
@@ -56,7 +67,7 @@ npx wrangler d1 execute joysky-prospects --remote --file=./migrations/001_mail.s
 
 ## 郵件 Worker 切換步驟
 
-實際寄信的是另一個 Worker `joysky-confirmed-mail`。它每分鐘向工作台做已簽署的 `pairing_check` / `claim` / `report`，再以 HiNet SMTP 從 `hebe@joy-sky.com.tw` 寄出純文字信。
+實際寄信的是另一個 Worker `joysky-confirmed-mail`。它每分鐘向工作台做已簽署的 `pairing_check` / `claim` / `report`，再以 HiNet SMTP 從 `hebe@joy-sky.com.tw` 寄出。沒有照片時仍是純文字；有照片時，更新後的郵件 Worker 會再呼叫 `attachment`，組成 `multipart/mixed`（UTF-8 純文字 + JPEG 附件）。
 
 同帳戶的 workers.dev 對 workers.dev 請求會得到 404，因此已部署的郵件 Worker 改用 Cloudflare service binding：
 
@@ -82,7 +93,7 @@ npx wrangler d1 execute joysky-prospects --remote --file=./migrations/001_mail.s
    - `JOYSKY_SMTP_PASSWORD`
    - `JOYSKY_RUN_MODE`（先維持 `pairing_check` 或 `verify`）
    - `JOYSKY_SEND_ENABLED`
-6. 部署本 repo 的 `mail-worker/worker.js` 到 `joysky-confirmed-mail`。不要改 SMTP 或安全邏輯。
+6. 部署本 repo 的 `mail-worker/worker.js` 到 `joysky-confirmed-mail`。不要改 SMTP 或安全邏輯。工作台先上線時，舊郵件 Worker 會忽略 claim 裡多出來的 `attachment` 欄位，純文字信仍可寄出；但在新郵件 Worker 部署前，請先不要確認寄出已附照片的草稿，否則舊 Worker 只會寄出正文、不會附圖。
 7. 先把郵件 Worker 設成 `JOYSKY_RUN_MODE=pairing_check`，確認日誌出現配對成功。
 8. 再改回原本的寄送模式（`JOYSKY_RUN_MODE=send` 且 `JOYSKY_SEND_ENABLED=true`）。
 9. 之後只在寄信工作區按「確認寄出」才會產生待寄工作。舊站上尚未完成的佇列不會自動搬過來。
