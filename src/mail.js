@@ -169,9 +169,16 @@ async function getDraft(db, prospectId) {
 
 async function listJobs(db, prospectId) {
   const { results } = await db.prepare(
-    'SELECT id, prospect_id, draft_version, sender, recipient, subject, state, code, version, expires_at, created_at, claimed_at, reported_at, confirmed_at FROM mail_jobs WHERE prospect_id = ? ORDER BY created_at DESC'
+    'SELECT id, prospect_id, draft_version, sender, recipient, subject, body, state, code, version, expires_at, created_at, claimed_at, reported_at, confirmed_at, photo_id, photo_filename FROM mail_jobs WHERE prospect_id = ? ORDER BY created_at DESC'
   ).bind(prospectId).all();
   return results || [];
+}
+
+function jobSendFormat(row) {
+  const body = String((row && row.body) || '');
+  if (body.includes(VIDEO_LINE_EN)) return 'html';
+  if (row && row.photo_filename) return 'photo';
+  return 'plain';
 }
 
 function publicJob(row) {
@@ -183,6 +190,7 @@ function publicJob(row) {
     sender: row.sender,
     recipient: row.recipient,
     subject: row.subject,
+    body: row.body || '',
     state: row.state,
     code: row.code,
     version: row.version,
@@ -191,6 +199,9 @@ function publicJob(row) {
     claimed_at: row.claimed_at,
     reported_at: row.reported_at,
     confirmed_at: row.confirmed_at,
+    photo_id: row.photo_id || null,
+    photo_filename: row.photo_filename || null,
+    send_format: jobSendFormat(row),
   };
 }
 
