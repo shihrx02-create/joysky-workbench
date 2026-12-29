@@ -265,7 +265,7 @@ export default {
   async scheduled(_event, env) {
     const result = await runScheduled(env, {
       crypto, connect: (address, options) => connect(address, options),
-      fetch: (request) => fetch(request),
+      fetch: (request) => (env.WORKBENCH && typeof env.WORKBENCH.fetch === 'function' ? env.WORKBENCH.fetch(request) : fetch(request)),
     });
     // Only fixed, safe status codes. Never log messages, keys, passwords, or raw SMTP replies.
     console.info({ state: result.state, code: result.code, report_saved: result.report_saved ?? null });

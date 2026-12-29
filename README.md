@@ -32,11 +32,15 @@ JOYSKY_SITE_ACCESS_TOKEN=請換成郵件 Worker 存取權杖
 
 舊密碼曾出現在公開的 git 歷史中，即使已從目前檔案移除，仍應視為已外洩並立即輪替為新密碼。
 
-## 開發信草稿與寄送
+## 寄信工作區
 
-詳情頁可以選擇聯絡窗口、撰寫主旨與英文正文（中文備註選填），並儲存草稿。只有按下「確認寄出」且在對話框再次確認後，才會排入寄送佇列。系統不會自動排隊或自動寄信。同一份草稿若已在排隊、領取中、已寄出或結果不明，不能再重複寄送。
+審核通過後，公司會出現在「寄信工作區」。若尚無草稿，系統會自動產生開發信草稿，但不會自動排隊或寄出。已存在的草稿不會被自動覆寫。使用者可修改後儲存，或按「重新產生草稿」。只有按下「確認寄出」且在對話框再次確認後，才會排入寄送佇列。
 
-正式 D1 目前還沒有 `drafts`、`mail_jobs`、`mail_nonces` 資料表。工作台在第一次使用草稿或郵件 RPC 時會執行 `CREATE TABLE IF NOT EXISTS`。也可以手動執行：
+草稿依使用者提供的開發信規格產生：溫暖的供應商自我介紹、固定材料排列、邀請提供圖面與預估數量，以及完整公司署名。英文是實際寄出內容；中文全文只供 Grace 審核。工作區會做規格檢查，並標示不符項目。
+
+若公司資料含武器等限制用語，會略過自動草稿並顯示原因。
+
+正式 D1 若還沒有草稿資料表，工作台在第一次使用時會執行 `CREATE TABLE IF NOT EXISTS`。也可以手動執行：
 
 ```bash
 npx wrangler d1 execute joysky-prospects --remote --file=./migrations/001_mail.sql
@@ -44,28 +48,43 @@ npx wrangler d1 execute joysky-prospects --remote --file=./migrations/001_mail.s
 
 本機則把 `--remote` 拿掉，改用 `--local`。
 
+## Workers AI
+
+自動草稿使用 Workers AI 綁定 `AI`，模型為 `@cf/meta/llama-3.3-70b-instruct-fp8-fast`。若 AI 不可用或輸出未通過規格檢查，會改用固定範本。
+
+請在 Cloudflare 帳戶啟用 Workers AI。本機 `wrangler dev` 呼叫 AI 也會打到正式帳戶並計費。每日有 10,000 Neurons 免費額度，超出後需 Workers Paid，並依模型費率計價。此 70B 模型約為每百萬 input tokens 26,668 Neurons、每百萬 output tokens 204,805 Neurons。一封草稿通常遠低於每日免費額度；若一次為大量已通過公司重產草稿，仍可能用完當日免費額度。
+
 ## 郵件 Worker 切換步驟
 
-目前實際寄信的是另一個 Worker `joysky-confirmed-mail`。它每分鐘向舊審核站 `https://joysky-prospect-review.shihrx02.chatgpt.site` 做已簽署的 `pairing_check` / `claim` / `report`，再以 HiNet SMTP 從 `hebe@joy-sky.com.tw` 寄出純文字信。這個 repo 內的 `mail-worker/worker.js` 是修改後副本，SMTP 與安全邏輯不變，只把對象改成工作台 `https://joysky-workbench1.shihrx02.workers.dev`。若設定了變數 `JOYSKY_PLATFORM`，會改用該網址。
+實際寄信的是另一個 Worker `joysky-confirmed-mail`。它每分鐘向工作台做已簽署的 `pairing_check` / `claim` / `report`，再以 HiNet SMTP 從 `hebe@joy-sky.com.tw` 寄出純文字信。
 
-切換後，舊審核站不再是寄送來源。請在使用者同意後再部署郵件 Worker。
+同帳戶的 workers.dev 對 workers.dev 請求會得到 404，因此已部署的郵件 Worker 改用 Cloudflare service binding：
+
+- binding 名稱：`WORKBENCH`
+- 目標服務：`joysky-workbench1`
+
+`mail-worker/worker.js` 的 `scheduled()` 會優先使用 `env.WORKBENCH.fetch(request)`；若沒有這個 binding，才退回一般 `fetch`。SMTP 與安全邏輯不變。若設定了變數 `JOYSKY_PLATFORM`，仍可改寫目標網址，但正式環境應走 service binding。
+
+切換後，舊審核站 `https://joysky-prospect-review.shihrx02.chatgpt.site` 不再是寄送來源。
 
 建議順序：
 
 1. 先合併並部署工作台，確認 `https://joysky-workbench1.shihrx02.workers.dev` 已包含 `/api/mail-worker`。
-2. 在正式 D1 建立資料表：讓工作台自動建立，或執行上面的 `migrations/001_mail.sql`。
+2. 在正式 D1 建立資料表：讓工作台自動建立，或執行 `migrations/001_mail.sql`。
 3. 在工作台 Worker `joysky-workbench1` 設定與郵件 Worker 相同的 secrets：
    - `JOYSKY_PAIRING_KEY`：64 位十六進位配對金鑰
    - `JOYSKY_SITE_ACCESS_TOKEN`：郵件 Worker 呼叫工作台用的存取權杖
-4. 確認郵件 Worker `joysky-confirmed-mail` 已有：
+4. 確認工作台已綁定 Workers AI（`wrangler.toml` 的 `[ai] binding = "AI"`），且帳戶已啟用 Workers AI。
+5. 確認郵件 Worker `joysky-confirmed-mail` 已有：
+   - service binding `WORKBENCH` → `joysky-workbench1`
    - `JOYSKY_PAIRING_KEY`
    - `JOYSKY_SITE_ACCESS_TOKEN`
    - `JOYSKY_SMTP_PASSWORD`
    - `JOYSKY_RUN_MODE`（先維持 `pairing_check` 或 `verify`）
    - `JOYSKY_SEND_ENABLED`
-5. 部署本 repo 的 `mail-worker/worker.js` 到 `joysky-confirmed-mail`。不要改 SMTP 或安全邏輯。
-6. 先把郵件 Worker 設成 `JOYSKY_RUN_MODE=pairing_check`，確認日誌出現配對成功。
-7. 再改回原本的寄送模式（`JOYSKY_RUN_MODE=send` 且 `JOYSKY_SEND_ENABLED=true`）。
-8. 之後只在工作台按「確認寄出」才會產生待寄工作。舊站上尚未完成的佇列不會自動搬過來。
+6. 部署本 repo 的 `mail-worker/worker.js` 到 `joysky-confirmed-mail`。不要改 SMTP 或安全邏輯。
+7. 先把郵件 Worker 設成 `JOYSKY_RUN_MODE=pairing_check`，確認日誌出現配對成功。
+8. 再改回原本的寄送模式（`JOYSKY_RUN_MODE=send` 且 `JOYSKY_SEND_ENABLED=true`）。
+9. 之後只在寄信工作區按「確認寄出」才會產生待寄工作。舊站上尚未完成的佇列不會自動搬過來。
 
 工作台的 `wrangler.toml` 名稱仍是 `joysky-workbench`，正式站 Worker 名稱是 `joysky-workbench1`。部署工作台時請確認目標是正式站。

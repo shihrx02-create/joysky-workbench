@@ -1,7 +1,7 @@
 /**
  * JoySky 工作台 - Cloudflare Worker + D1 (精簡穩定版)
  */
-import { handleMailWorkerRpc, handleDraftApi, handleSendApi } from './mail.js';
+import { handleMailWorkerRpc, handleDraftApi, handleSendApi, handleMailWorkspaceApi, maybeAutoDraft } from './mail.js';
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
@@ -130,7 +130,7 @@ async function writeProspect(env, prospect) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -216,6 +216,12 @@ export default {
           const merged = mergeProspect(rowToProspect(row), body || {});
           if (!merged.company_legal_name) return json({ error: 'company_legal_name is required' }, 400);
           await writeProspect(env, merged);
+          const becameApproved = (row.review_status || '') !== 'approved' && merged.review_status === 'approved';
+          if (becameApproved) {
+            const task = maybeAutoDraft(env, id).catch(() => {});
+            if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(task);
+            else await task;
+          }
           return json(merged);
         }
 
@@ -223,6 +229,10 @@ export default {
           const id = decodeURIComponent(path.split('/').pop());
           await env.DB.prepare('DELETE FROM prospects WHERE prospect_id = ?').bind(id).run();
           return json({ ok: true });
+        }
+
+        if (path === '/api/mail-workspace' || path.startsWith('/api/mail-workspace/')) {
+          return handleMailWorkspaceApi(request, env, url);
         }
 
         const draftMatch = path.match(/^\/api\/prospects\/([^/]+)\/draft$/);
@@ -356,10 +366,12 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
     </div>
     <div style="display:flex;gap:8px">
       <button class="btn btn-ghost" id="btn-stats">今日統計</button>
+      <button class="btn btn-ghost" id="btn-review-view">審核列表</button>
+      <button class="btn btn-primary" id="btn-mail-view">寄信工作區</button>
       <button class="btn btn-primary" id="btn-add">＋ 新增公司</button>
     </div>
   </header>
-  <div class="filter-bar">
+  <div class="filter-bar" id="review-filters">
     <input type="date" id="filter-date">
     <button class="btn btn-ghost" id="btn-today" style="padding:6px 10px">今天</button>
     <div id="tabs">
@@ -372,7 +384,7 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
     </div>
     <input type="search" id="search" placeholder="搜尋公司、產品…" style="padding:6px 10px;border:1px solid var(--border);border-radius:6px;width:180px">
   </div>
-  <div class="main">
+  <div class="main" id="review-main">
     <div class="list" id="list"></div>
     <div class="detail" id="detail">
       <div class="empty" id="empty">請選擇左側公司開始審核</div>
@@ -408,26 +420,50 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
         <div class="section"><div class="section-title">產品來源</div><div id="d-sources"></div></div>
         <div class="section"><div class="section-title">聯絡窗口</div><div id="d-contacts"></div></div>
         <div class="section">
-          <div class="section-title">開發信草稿</div>
-          <div class="draft-grid">
-            <div class="full"><label>收件窗口</label><select id="d-mail-contact"></select></div>
-            <div class="full"><label>主旨</label><input id="d-mail-subject" maxlength="200" placeholder="Email subject"></div>
-            <div class="full"><label>英文正文</label><textarea id="d-mail-body" rows="8" placeholder="English email body"></textarea></div>
-            <div class="full"><label>中文備註（選填，不會寄出）</label><textarea id="d-mail-zh" rows="3" placeholder="內部中文說明"></textarea></div>
-          </div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-            <button class="btn btn-ghost" id="btn-save-draft">儲存草稿</button>
-            <button class="btn btn-primary" id="btn-confirm-send">確認寄出</button>
-          </div>
-          <div id="d-send-status" style="margin-top:10px;color:var(--muted);font-size:12px"></div>
-          <div id="d-send-history" style="margin-top:8px"></div>
-        </div>
-        <div class="section">
           <div class="section-title">Grace 審核備註</div>
           <textarea id="d-note" rows="3" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;font-family:inherit"></textarea>
         </div>
         <div style="display:flex;gap:8px">
           <button class="btn btn-ghost" id="btn-edit">編輯</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="filter-bar hidden" id="mail-filters">
+    <div id="mail-tabs">
+      <button class="tab active" data-ms="all">全部</button>
+      <button class="tab" data-ms="no_draft">尚無草稿</button>
+      <button class="tab" data-ms="drafted">已有草稿</button>
+      <button class="tab" data-ms="queued">已排隊</button>
+      <button class="tab" data-ms="sent">已寄出</button>
+      <button class="tab" data-ms="failed">失敗</button>
+      <button class="tab" data-ms="skipped">已略過</button>
+    </div>
+  </div>
+  <div class="main hidden" id="mail-main">
+    <div class="list" id="mail-list"></div>
+    <div class="detail" id="mail-detail">
+      <div class="empty" id="mail-empty">請選擇已通過的公司來檢查開發信</div>
+      <div id="mail-content" class="hidden">
+        <h2 id="m-name" style="font-size:20px"></h2>
+        <div id="m-meta" style="font-size:13px;color:var(--muted);margin:6px 0 12px"></div>
+        <div id="m-skip" class="section hidden"></div>
+        <div class="section">
+          <div class="section-title">開發信草稿</div>
+          <div class="draft-grid">
+            <div class="full"><label>收件者</label><input id="m-recipient" readonly></div>
+            <div class="full"><label>主旨</label><input id="m-subject" maxlength="80"></div>
+            <div class="full"><label>英文正文（實際寄出）</label><textarea id="m-body" rows="22"></textarea></div>
+            <div class="full"><label>中文全文（供審核，不會寄出）</label><textarea id="m-zh" rows="18"></textarea></div>
+            <div class="full" id="m-validation" style="font-size:12px;color:#92400e"></div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button class="btn btn-ghost" id="btn-mail-save">儲存草稿</button>
+            <button class="btn btn-ghost" id="btn-mail-regen">重新產生草稿</button>
+            <button class="btn btn-primary" id="btn-mail-send">確認寄出</button>
+          </div>
+          <div id="m-send-status" style="margin-top:10px;color:var(--muted);font-size:12px"></div>
+          <div id="m-send-history" style="margin-top:8px"></div>
         </div>
       </div>
     </div>
@@ -739,7 +775,6 @@ function fillDetail(p){
   document.getElementById('d-note').value=p.review_note||'';
   renderPhotos(p);
   renderSources(p);
-  loadOutreach(p);
   const cs=asArray(p.contacts);
   document.getElementById('d-contacts').innerHTML=cs.length?cs.map(c=>'<div style="padding:6px 0;border-bottom:1px solid #f1f5f9"><b>'+esc(c.name)+'</b> <span style="color:#64748b">'+esc(c.title||c.role)+'</span><br><a href="mailto:'+attr(c.email)+'" style="color:var(--accent)">'+esc(c.email)+'</a></div>').join(''):'<span style="color:#94a3b8">尚無窗口</span>';
 }
@@ -877,12 +912,20 @@ async function saveForm(){
   }catch(e){toast(e.message)}
 }
 
-function contactOptions(p){
-  return asArray(p.contacts).filter(c=>c && (c.email||c.name));
+let view='review', mailItems=[], mailCur=null, mailFilter='all', mailCurrent=null;
+function setView(next){
+  view=next;
+  document.getElementById('review-filters').classList.toggle('hidden', view!=='review');
+  document.getElementById('review-main').classList.toggle('hidden', view!=='review');
+  document.getElementById('mail-filters').classList.toggle('hidden', view!=='mail');
+  document.getElementById('mail-main').classList.toggle('hidden', view!=='mail');
+  document.getElementById('btn-add').classList.toggle('hidden', view!=='review');
+  if(view==='mail') loadMailWorkspace();
 }
 function renderSendHistory(sends){
-  const el=document.getElementById('d-send-history');
-  const status=document.getElementById('d-send-status');
+  const el=document.getElementById('m-send-history');
+  const status=document.getElementById('m-send-status');
+  if(!el||!status)return;
   if(!sends||!sends.length){
     status.textContent='尚未排入寄送';
     el.innerHTML='';
@@ -892,71 +935,109 @@ function renderSendHistory(sends){
   status.textContent='最近狀態：'+latest.state+(latest.code?' / '+latest.code:'');
   el.innerHTML=sends.map(job=>'<div class="send-row"><span class="badge st-'+esc(job.state)+'">'+esc(job.state)+'</span> '+esc(job.recipient)+' · '+esc(job.subject)+'<div class="code">'+esc(job.code||'')+' · '+esc(job.confirmed_at||job.created_at||'')+'</div></div>').join('');
 }
-async function loadOutreach(p){
-  const sel=document.getElementById('d-mail-contact');
-  const contacts=contactOptions(p);
-  sel.innerHTML=contacts.length?contacts.map((c,i)=>'<option value="'+i+'">'+esc((c.name||'未命名')+' <'+(c.email||'')+'>')+'</option>').join(''):'<option value="">尚無可用窗口</option>';
-  document.getElementById('d-mail-subject').value='';
-  document.getElementById('d-mail-body').value='';
-  document.getElementById('d-mail-zh').value='';
+async function loadMailWorkspace(){
   try{
-    const data=await api('GET','/prospects/'+encodeURIComponent(p.prospect_id)+'/draft');
-    const draft=data.draft;
-    if(draft){
-      document.getElementById('d-mail-subject').value=draft.subject||'';
-      document.getElementById('d-mail-body').value=draft.body_en||'';
-      document.getElementById('d-mail-zh').value=draft.body_zh||'';
-      const idx=contacts.findIndex(c=>c.email && c.email===(draft.recipient||draft.contact_email));
-      if(idx>=0)sel.value=String(idx);
-    }else if(contacts[0]&&contacts[0].email){
-      sel.value='0';
-    }
+    const q=mailFilter==='all'?'':'?status='+encodeURIComponent(mailFilter);
+    const data=await api('GET','/mail-workspace'+q);
+    mailItems=data.items||[];
+    renderMailList();
+  }catch(e){toast(e.message)}
+}
+function renderMailList(){
+  const el=document.getElementById('mail-list');
+  if(!mailItems.length){el.innerHTML='<div style="padding:20px;color:#94a3b8;text-align:center">尚無符合的已通過公司</div>';return}
+  el.innerHTML=mailItems.map(p=>'<div class="card '+(p.prospect_id===mailCur?'active':'')+'" data-id="'+attr(p.prospect_id)+'"><div class="card-name">'+esc(p.company_legal_name||'未命名')+'</div><div class="card-meta">'+esc(p.draft_status||'')+' · '+esc(p.country||'')+'</div><div class="card-meta">'+esc(p.subject||p.part_name||p.product_name||'')+'</div></div>').join('');
+  el.querySelectorAll('.card').forEach(c=>c.onclick=()=>openMailItem(c.dataset.id));
+}
+async function openMailItem(id){
+  mailCur=id;
+  renderMailList();
+  document.getElementById('mail-empty').classList.add('hidden');
+  document.getElementById('mail-content').classList.remove('hidden');
+  document.getElementById('m-name').textContent='載入中…';
+  document.getElementById('m-meta').textContent='';
+  document.getElementById('m-skip').classList.add('hidden');
+  document.getElementById('m-skip').textContent='';
+  document.getElementById('m-recipient').value='';
+  document.getElementById('m-subject').value='';
+  document.getElementById('m-body').value='';
+  document.getElementById('m-zh').value='';
+  document.getElementById('m-validation').textContent='';
+  document.getElementById('m-send-status').textContent='';
+  document.getElementById('m-send-history').innerHTML='';
+  try{
+    const data=await api('GET','/mail-workspace/'+encodeURIComponent(id));
+    if(mailCur!==id)return;
+    mailCurrent=data;
+    const p=data.prospect||{};
+    const draft=data.draft||{};
+    document.getElementById('m-name').textContent=p.company_legal_name||'';
+    document.getElementById('m-meta').textContent=(p.country||'')+' · '+(data.draft_status||'')+(draft.generated_by?' · '+draft.generated_by:'');
+    const skip=document.getElementById('m-skip');
+    if(draft.skip_reason){skip.classList.remove('hidden');skip.textContent=draft.skip_reason}
+    else{skip.classList.add('hidden');skip.textContent=''}
+    const locked=Boolean(draft.skip_reason);
+    document.getElementById('btn-mail-save').disabled=locked;
+    document.getElementById('btn-mail-send').disabled=locked;
+    document.getElementById('btn-mail-regen').disabled=locked;
+    document.getElementById('m-recipient').value=draft.recipient||'';
+    document.getElementById('m-subject').value=draft.subject||'';
+    document.getElementById('m-body').value=draft.body_en||'';
+    document.getElementById('m-zh').value=draft.body_zh||'';
+    const validation=data.validation||{ok:true,issues:[]};
+    const box=document.getElementById('m-validation');
+    if(validation.ok){box.style.color='#166534';box.textContent=draft.body_en?'草稿符合開發信規格':'';}
+    else{box.style.color='#92400e';box.innerHTML='規格檢查：<br>'+(validation.issues||[]).map(x=>'• '+esc(x)).join('<br>')}
     renderSendHistory(data.sends||[]);
   }catch(e){toast(e.message)}
 }
-function selectedContact(){
-  const contacts=contactOptions(current||{});
-  const idx=parseInt(document.getElementById('d-mail-contact').value,10);
-  return contacts[idx]||null;
-}
-async function saveDraft(){
-  if(!cur||!current)return;
-  const contact=selectedContact();
-  if(!contact||!contact.email){toast('請選擇有 Email 的聯絡窗口');return}
+async function saveMailDraft(){
+  if(!mailCur)return false;
+  const recipient=document.getElementById('m-recipient').value.trim();
+  if(!recipient){toast('沒有收件者');return false}
   try{
-    const data=await api('PUT','/prospects/'+encodeURIComponent(cur)+'/draft',{
-      contact_name:contact.name||'',
-      contact_email:contact.email,
-      recipient:contact.email,
-      subject:document.getElementById('d-mail-subject').value,
-      body_en:document.getElementById('d-mail-body').value,
-      body_zh:document.getElementById('d-mail-zh').value
+    await api('PUT','/prospects/'+encodeURIComponent(mailCur)+'/draft',{
+      recipient:recipient,
+      contact_email:recipient,
+      subject:document.getElementById('m-subject').value,
+      body_en:document.getElementById('m-body').value,
+      body_zh:document.getElementById('m-zh').value
     });
-    renderSendHistory(data.sends||[]);
     toast('草稿已儲存');
+    await openMailItem(mailCur);
+    await loadMailWorkspace();
     return true;
   }catch(e){toast(e.message);return false}
 }
+async function regenMailDraft(){
+  if(!mailCur)return;
+  try{
+    await api('POST','/mail-workspace/'+encodeURIComponent(mailCur)+'/regenerate',{});
+    toast('已重新產生草稿');
+    await openMailItem(mailCur);
+    await loadMailWorkspace();
+  }catch(e){toast(e.message)}
+}
 function openSendConfirm(){
-  if(!cur||!current)return;
-  const contact=selectedContact();
-  const recipient=(contact&&contact.email)||'';
-  const subject=document.getElementById('d-mail-subject').value.trim();
-  const body=document.getElementById('d-mail-body').value.trim();
-  if(!recipient){toast('請選擇有 Email 的聯絡窗口');return}
+  if(!mailCur)return;
+  const recipient=document.getElementById('m-recipient').value.trim();
+  const subject=document.getElementById('m-subject').value.trim();
+  const body=document.getElementById('m-body').value.trim();
+  if(!recipient){toast('沒有收件者');return}
   if(!subject||!body){toast('請先填寫主旨與英文正文並儲存草稿');return}
   document.getElementById('send-confirm-recipient').textContent=recipient;
   document.getElementById('send-confirm-subject').textContent=subject;
   document.getElementById('send-modal').classList.remove('hidden');
 }
 async function confirmSend(){
-  if(!cur)return;
+  if(!mailCur)return;
   try{
-    if(!await saveDraft())return;
-    const data=await api('POST','/prospects/'+encodeURIComponent(cur)+'/send',{confirm:true});
+    if(!await saveMailDraft())return;
+    const data=await api('POST','/prospects/'+encodeURIComponent(mailCur)+'/send',{confirm:true});
     document.getElementById('send-modal').classList.add('hidden');
     renderSendHistory(data.sends||[]);
     toast('已排入寄送，等待郵件 Worker 領取');
+    await loadMailWorkspace();
   }catch(e){
     document.getElementById('send-modal').classList.add('hidden');
     toast(e.message);
@@ -987,8 +1068,12 @@ document.getElementById('btn-edit').onclick=()=>openForm(cur);
 document.getElementById('btn-cancel').onclick=()=>document.getElementById('modal').classList.add('hidden');
 document.getElementById('btn-save').onclick=saveForm;
 document.getElementById('btn-save-review').onclick=saveReview;
-document.getElementById('btn-save-draft').onclick=saveDraft;
-document.getElementById('btn-confirm-send').onclick=openSendConfirm;
+document.getElementById('btn-review-view').onclick=()=>setView('review');
+document.getElementById('btn-mail-view').onclick=()=>setView('mail');
+document.getElementById('mail-tabs').onclick=e=>{if(e.target.classList.contains('tab')){document.querySelectorAll('#mail-tabs .tab').forEach(t=>t.classList.remove('active'));e.target.classList.add('active');mailFilter=e.target.dataset.ms;loadMailWorkspace()}};
+document.getElementById('btn-mail-save').onclick=saveMailDraft;
+document.getElementById('btn-mail-regen').onclick=regenMailDraft;
+document.getElementById('btn-mail-send').onclick=openSendConfirm;
 document.getElementById('btn-send-cancel').onclick=()=>document.getElementById('send-modal').classList.add('hidden');
 document.getElementById('btn-send-ok').onclick=confirmSend;
 document.getElementById('lightbox-close').onclick=closeLightbox;
