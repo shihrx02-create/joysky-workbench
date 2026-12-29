@@ -52,6 +52,7 @@ function parseEml(raw) {
   const split = raw.indexOf('\r\n\r\n');
   assert(split > 0, 'eml missing header break');
   const header = raw.slice(0, split);
+  assert(/^From: Grace <hebe@joy-sky\.com\.tw>\r?$/m.test(header), 'From header should show Grace');
   const mixed = (header.match(/boundary="([^"]+)"/) || [])[1];
   assert(/multipart\/mixed/i.test(header) && mixed, 'expected multipart/mixed');
   const mixedParts = splitMultipart(raw.slice(split + 4), mixed);
