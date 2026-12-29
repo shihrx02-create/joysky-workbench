@@ -617,7 +617,7 @@ export async function handleMailWorkspaceApi(request, env, url) {
       ),
       workspace AS (
         SELECT
-          p.prospect_id, p.company_legal_name, p.trading_name, p.country,
+          p.prospect_id, p.company_legal_name, p.trading_name, p.country, p.website,
           p.product_name, p.part_name, p.review_status, p.last_updated,
           d.recipient, d.subject, d.skip_reason,
           j.state AS send_state, j.code AS send_code,
@@ -634,7 +634,7 @@ export async function handleMailWorkspaceApi(request, env, url) {
         LEFT JOIN latest_jobs j ON j.prospect_id = p.prospect_id AND j.rn = 1
         WHERE p.review_status = 'approved'
       )
-      SELECT prospect_id, company_legal_name, trading_name, country, product_name, part_name,
+      SELECT prospect_id, company_legal_name, trading_name, country, website, product_name, part_name,
              review_status, draft_status, recipient, subject, skip_reason, send_state, send_code
       FROM workspace
       WHERE (? = 'all' OR draft_status = ?)
