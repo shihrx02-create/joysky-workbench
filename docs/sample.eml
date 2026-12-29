@@ -2,18 +2,18 @@ From: <hebe@joy-sky.com.tw>
 To: <ada.photo@example.test>
 Subject: =?UTF-8?B?UHJlY2lzaW9uIENOQyBDb21wb25lbnRzIHwgSm95U2t5IFByZWNpc2lv?=
  =?UTF-8?B?biDigJMgVGFpd2Fu?=
-Date: Tue, 29 Dec 2026 08:47:33 GMT
-Message-ID: <49a3733a-bcd4-49cd-8c8f-5eb81eda7f85@joy-sky.com.tw>
+Date: Tue, 29 Dec 2026 09:15:29 GMT
+Message-ID: <87ab74c4-f1f0-4061-b8ec-134d03af7187@joy-sky.com.tw>
 MIME-Version: 1.0
-Content-Type: multipart/mixed; boundary="joysky_mix_49a3733abcd449cd8c8f5eb81eda7f85"
+Content-Type: multipart/mixed; boundary="joysky_mix_87ab74c4f1f04061b8ec134d03af7187"
 
---joysky_mix_49a3733abcd449cd8c8f5eb81eda7f85
-Content-Type: multipart/related; boundary="joysky_rel_49a3733abcd449cd8c8f5eb81eda7f85"
+--joysky_mix_87ab74c4f1f04061b8ec134d03af7187
+Content-Type: multipart/related; boundary="joysky_rel_87ab74c4f1f04061b8ec134d03af7187"
 
---joysky_rel_49a3733abcd449cd8c8f5eb81eda7f85
-Content-Type: multipart/alternative; boundary="joysky_alt_49a3733abcd449cd8c8f5eb81eda7f85"
+--joysky_rel_87ab74c4f1f04061b8ec134d03af7187
+Content-Type: multipart/alternative; boundary="joysky_alt_87ab74c4f1f04061b8ec134d03af7187"
 
---joysky_alt_49a3733abcd449cd8c8f5eb81eda7f85
+--joysky_alt_87ab74c4f1f04061b8ec134d03af7187
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: base64
 
@@ -23,7 +23,7 @@ dXJuZWQgYW5kIG1pbGxlZCBjb21wb25lbnRzLg0KDQpXZSB3b3JrIHdpdGggYWx1bWludW0sIGJy
 YXNzLCBzdGFpbmxlc3Mgc3RlZWwsIHN0ZWVsLCBhbmQgcGxhc3RpY3MuDQoNCldlIHdvdWxkIGJl
 IGhhcHB5IHRvIHN1cHBvcnQgeW91ciB1cGNvbWluZyBwcm9qZWN0cyBvciBzZXJ2ZSBhcyBhbiBh
 ZGRpdGlvbmFsIHNvdXJjZSBmb3IgZXhpc3RpbmcgY29tcG9uZW50cy4NCg0K4pa2IERpc2NvdmVy
-IEpveVNreSBQcmVjaXNpb24gaW4gNDggc2Vjb25kcw0KaHR0cHM6Ly9kcml2ZS5nb29nbGUuY29t
+IEpveVNreSBQcmVjaXNpb24gaW4gNDggc2Vjb25kczogaHR0cHM6Ly9kcml2ZS5nb29nbGUuY29t
 L2ZpbGUvZC8xMnZ1b1FRc1VQZmtMS2ZfOG9jeTcwVGx3UnJZY3ZXWHAvdmlldz91c3A9c2hhcmlu
 Zw0KDQpJZiB5b3UncmUgY29uc2lkZXJpbmcgYSBzZWNvbmQgc291cmNlIGZvciB5b3VyIG1hY2hp
 bmVkIGNvbXBvbmVudHMsIEknZCBiZSBoYXBweSB0byByZXZpZXcgeW91ciBkcmF3aW5ncyBhbmQg
@@ -32,7 +32,7 @@ aXNpb24gQ28uLCBMdGQNCkFkZHJlc3M6IE5vLiA2MzYsIEh1YW5xaXUgUmQuLCBMdXpodSBEaXN0
 LiwgS2FvaHNpdW5nIENpdHkgODIxLCBUYWl3YW4NClRlbDogKzg4Ni03LTY5Ny0wOTk5IGV4dDoz
 MTE1DQpGYXg6ICs4ODYtNy02OTctNTM1Mw0KRW1haWw6IGpveXNreUBqb3ktc2t5LmNvbS50dw0K
 aHR0cDovL3d3dy5qb3ktc2t5LmNvbS50dw==
---joysky_alt_49a3733abcd449cd8c8f5eb81eda7f85
+--joysky_alt_87ab74c4f1f04061b8ec134d03af7187
 Content-Type: text/html; charset=UTF-8
 Content-Transfer-Encoding: base64
 
@@ -63,9 +63,9 @@ PlRlbDogKzg4Ni03LTY5Ny0wOTk5IGV4dDozMTE1PGJyPkZheDogKzg4Ni03LTY5Ny01MzUzPGJy
 PkVtYWlsOiA8YSBocmVmPSJtYWlsdG86am95c2t5QGpveS1za3kuY29tLnR3Ij5qb3lza3lAam95
 LXNreS5jb20udHc8L2E+PGJyPjxhIGhyZWY9Imh0dHA6Ly93d3cuam95LXNreS5jb20udHciPmh0
 dHA6Ly93d3cuam95LXNreS5jb20udHc8L2E+PC9wPjwvZGl2PjwvYm9keT48L2h0bWw+
---joysky_alt_49a3733abcd449cd8c8f5eb81eda7f85--
+--joysky_alt_87ab74c4f1f04061b8ec134d03af7187--
 
---joysky_rel_49a3733abcd449cd8c8f5eb81eda7f85
+--joysky_rel_87ab74c4f1f04061b8ec134d03af7187
 Content-Type: image/jpeg; name="joysky-selected-components.jpg"
 Content-Transfer-Encoding: base64
 Content-ID: <joysky-selected-components@joy-sky.com.tw>
@@ -654,9 +654,9 @@ hi5viXLMXilIUKnjgNkPwVFTDo5QOCFiTFyhmiJnsHkOwOmyvz6yzeNVit5nq8P4R2mGrb7kDuC2
 PozTIgYBqzI24tA3MNaEDIKQAR3BkW2VzQDJmCngxHcA842qhTYIIADcFhNtGe0rCK1AFGQpicgC
 2BcrcDCzUpBYtja3jQAG8tQELHsqSy5Z1LE+bndvF3mVj8VjnbR5vxHUPF/ZEt1pghHFPamy8Dfr
 VGAdyURJMFJXULh0CqYXYtuAq/FVdgwIXutvuyoSd6/scGs//nr/2Q==
---joysky_rel_49a3733abcd449cd8c8f5eb81eda7f85--
+--joysky_rel_87ab74c4f1f04061b8ec134d03af7187--
 
---joysky_mix_49a3733abcd449cd8c8f5eb81eda7f85
+--joysky_mix_87ab74c4f1f04061b8ec134d03af7187
 Content-Type: application/pdf; name="JoySky_Capabilities.pdf"
 Content-Transfer-Encoding: base64
 Content-Disposition: attachment; filename="JoySky_Capabilities.pdf"
@@ -15503,4 +15503,4 @@ OTkgMDAwMDEgbiAKMzYgMgowMDAwODIxMTU1IDAwMDAwIG4gCjAwMDA4NDU1NTIgMDAwMDAgbiAK
 dHJhaWxlcgo8PCAvU2l6ZSAzOCAvUm9vdCAzMiAxIFIgL1ByZXYgODIwMDYyIC9JRCBbPGNhOTgw
 MGYyZTE2MWE3NzY0OTYyNmY1N2IzY2QwNjg3PjxjYTk4MDBmMmUxNjFhNzc2NDk2MjZmNTdiM2Nk
 MDY4Nz5dID4+CnN0YXJ0eHJlZgo4NDU3NDgKJSVFT0YK
---joysky_mix_49a3733abcd449cd8c8f5eb81eda7f85--
+--joysky_mix_87ab74c4f1f04061b8ec134d03af7187--

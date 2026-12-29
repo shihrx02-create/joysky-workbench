@@ -88,6 +88,8 @@ assert(opened.data.draft.body_en.includes('JoySky Precision Co., Ltd'), 'signatu
 assert(opened.data.draft.body_zh && opened.data.draft.body_zh.includes('圖面'), 'Chinese full text missing');
 assert(opened.data.draft.body_en.includes("If you're considering a second source for your machined components"), 'new closing missing');
 assert(opened.data.draft.body_en.includes('▶ Discover JoySky Precision in 48 seconds'), 'video line missing');
+assert(!opened.data.draft.body_en.includes('https://drive.google.com/'), 'stored English draft should not include the raw video URL');
+assert(!(opened.data.draft.body_zh || '').includes('https://drive.google.com/'), 'stored Chinese draft should not include the raw video URL');
 assert(!opened.data.draft.body_en.includes('The attached photo shows'), 'photo sentence should be gone');
 assert(!opened.data.draft.photo_id, 'new drafts should not pick a per-draft photo');
 assert((opened.data.sends || []).length === 0, 'approval must not queue a send');
@@ -155,6 +157,7 @@ assert(migrated.status === 200 && migrated.data.ok === true, 'migrate failed: ' 
 const legacyOpened = await api('GET', '/api/mail-workspace/' + legacyId);
 assert(legacyOpened.data.draft.body_en.includes("If you're considering a second source"), 'migration did not rewrite legacy draft');
 assert(!legacyOpened.data.draft.body_en.includes('The attached photo shows'), 'migration left photo sentence');
+assert(!legacyOpened.data.draft.body_en.includes('https://drive.google.com/'), 'migration should not store the raw video URL');
 const keptAfter = await api('GET', '/api/mail-workspace/' + keepId);
 assert(keptAfter.data.draft.body_en === 'This existing draft must stay unchanged.', 'migration guessed a rewrite for an unknown draft');
 const sentStill = await api('GET', '/api/mail-workspace/' + approveId);

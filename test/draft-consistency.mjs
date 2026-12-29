@@ -7,6 +7,7 @@ import {
   validateDraft,
   rewriteDraftFormat,
   renderOutreachHtml,
+  renderOutreachText,
   MATERIALS,
   CLOSING_EN,
   VIDEO_LINE_EN,
@@ -22,7 +23,9 @@ const contact = { name: 'Ada Buyer', title: 'Purchasing', email: 'ada@example.te
 const draft = templateDraft({}, contact);
 assert(draft.body_en.includes('We work with ' + MATERIALS + '.'), 'English materials sentence should end at plastics');
 assert(!/consistent dimensions|dimensions and appearance/i.test(draft.body_en), 'English template still mentions consistency');
-assert(draft.body_en.includes(VIDEO_LINE_EN) && draft.body_en.includes(VIDEO_URL), 'English template missing video line');
+assert(draft.body_en.includes(VIDEO_LINE_EN), 'English template missing video line');
+assert(!draft.body_en.includes(VIDEO_URL), 'English template should not store the raw video URL');
+assert(!(draft.body_zh || '').includes(VIDEO_URL), 'Chinese template should not store the raw video URL');
 assert(draft.body_en.includes(CLOSING_EN), 'English template missing new closing');
 assert(!draft.body_en.includes('The attached photo shows'), 'English template still mentions the photo');
 assert(draft.body_zh.includes('我們加工鋁、黃銅、不鏽鋼、鋼與塑膠。'), 'Chinese materials sentence should end at 塑膠');
@@ -36,6 +39,12 @@ const html = renderOutreachHtml(draft.body_en);
 assert(html.includes('cid:' + CARD_CID), 'HTML missing card CID');
 assert(html.includes('JoySky Precision – selected CNC components'), 'HTML missing card alt text');
 assert(html.includes('href="' + VIDEO_URL + '"'), 'HTML missing video link');
+assert(!html.includes('>' + VIDEO_URL + '<'), 'HTML should not show the raw video URL');
+const plain = renderOutreachText(draft.body_en + '\n' + VIDEO_URL);
+assert(plain.includes(VIDEO_LINE_EN + ': ' + VIDEO_URL), 'plain text should put the video URL on the video line');
+assert(!plain.split('\n').includes(VIDEO_URL), 'plain text should not keep a standalone video URL line');
+const legacyWithUrl = renderOutreachHtml(draft.body_en.replace(VIDEO_LINE_EN, VIDEO_LINE_EN + '\n' + VIDEO_URL));
+assert(!legacyWithUrl.includes('>' + VIDEO_URL + '<'), 'HTML should swallow a following raw video URL');
 
 const flagged = validateDraft({
   ...draft,
@@ -95,6 +104,13 @@ const legacy = rewriteDraftFormat({
 });
 assert(legacy.ok && legacy.changed, 'legacy draft should rewrite: ' + JSON.stringify(legacy));
 assert(legacy.body_en.includes(CLOSING_EN) && !legacy.body_en.includes('The attached photo shows'), 'legacy English rewrite failed');
+assert(!legacy.body_en.includes(VIDEO_URL) && !legacy.body_zh.includes(VIDEO_URL), 'rewrite should not add the raw video URL');
+const stripped = rewriteDraftFormat({
+  body_en: legacy.body_en.replace(VIDEO_LINE_EN, VIDEO_LINE_EN + '\n' + VIDEO_URL),
+  body_zh: legacy.body_zh.replace('▶ 48 秒認識久翔精密（影片連結）', '▶ 48 秒認識久翔精密（影片連結）\n' + VIDEO_URL),
+});
+assert(stripped.ok && stripped.changed, 'rewrite should strip a following raw video URL');
+assert(!stripped.body_en.includes(VIDEO_URL) && !stripped.body_zh.includes(VIDEO_URL), 'raw video URL line should be removed');
 assert(validateDraft({ ...draft, body_en: legacy.body_en, body_zh: legacy.body_zh }, contact).ok, 'rewritten draft should validate');
 
 const again = rewriteDraftFormat({ body_en: legacy.body_en, body_zh: legacy.body_zh });

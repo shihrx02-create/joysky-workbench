@@ -141,7 +141,6 @@ function englishBody(contact, hello) {
     'We would be happy to support your upcoming projects or serve as an additional source for existing components.',
     '',
     VIDEO_LINE_EN,
-    VIDEO_URL,
     '',
     CLOSING_EN,
     '',
@@ -164,7 +163,6 @@ function chineseBody(contact, helloZh) {
     '我們樂意支援貴公司後續專案，或作為現有零件的另一個供應來源。',
     '',
     VIDEO_LINE_ZH,
-    VIDEO_URL,
     '',
     CLOSING_ZH,
     '',
@@ -216,7 +214,7 @@ function buildPrompt(prospect, contact) {
     '- Mention made-to-drawing work and a second-source option for new or existing parts.',
     '- Do not mention an attached photo. A product card and brochure are added when the email is sent.',
     '- After the support paragraph, include this line exactly: ' + VIDEO_LINE_EN,
-    '- On the next line, include this URL exactly: ' + VIDEO_URL,
+    '- Do not write the video URL. That line will be hyperlinked automatically.',
     '- Then include this closing paragraph exactly: ' + CLOSING_EN,
     '- Do not mention a 2009 export department.',
     '- Do not invent certifications, equipment lists, prices, lead times, or tolerances.',
@@ -341,8 +339,8 @@ export function validateDraft(draft, contact) {
   if (/尺寸與外觀的一致性/.test(zh)) {
     issues.push('中文全文不應提到尺寸與外觀的一致性');
   }
-  if (!body.includes(VIDEO_LINE_EN) || !body.includes(VIDEO_URL)) {
-    issues.push('英文正文應包含影片介紹行與連結');
+  if (!body.includes(VIDEO_LINE_EN)) {
+    issues.push('英文正文應包含影片介紹行');
   }
   if (!body.includes(CLOSING_EN)) {
     issues.push('英文正文應使用新的第二供應來源結語');
@@ -372,7 +370,7 @@ export function validateDraft(draft, contact) {
   if (subject !== SUBJECT) issues.push('主旨應為 ' + SUBJECT);
   if (!zh.trim()) issues.push('缺少供審核的中文全文');
   else {
-    if (!zh.includes(VIDEO_LINE_ZH) || !zh.includes(VIDEO_URL)) issues.push('中文全文應包含影片介紹行與連結');
+    if (!zh.includes(VIDEO_LINE_ZH)) issues.push('中文全文應包含影片介紹行');
     if (!zh.includes(CLOSING_ZH)) issues.push('中文全文應使用新的第二供應來源結語');
     if (!/鋁/.test(zh) || !/黃銅/.test(zh) || !/不鏽鋼/.test(zh) || !/塑膠/.test(zh)) {
       issues.push('中文全文材料應與英文一致');
@@ -442,6 +440,25 @@ function linkifySignatureLine(line) {
   return escaped;
 }
 
+function isVideoUrlLine(line) {
+  return String(line || '').trim() === VIDEO_URL;
+}
+
+export function renderOutreachText(bodyEn) {
+  const lines = String(bodyEn || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() === VIDEO_LINE_EN) {
+      out.push(VIDEO_LINE_EN + ': ' + VIDEO_URL);
+      if (i + 1 < lines.length && isVideoUrlLine(lines[i + 1])) i += 1;
+      continue;
+    }
+    if (isVideoUrlLine(lines[i])) continue;
+    out.push(lines[i]);
+  }
+  return out.join('\n');
+}
+
 export function renderOutreachHtml(bodyEn) {
   const text = String(bodyEn || '').replace(/\r\n/g, '\n').trim();
   const signAt = text.search(/\nBest regards,/);
@@ -452,13 +469,16 @@ export function renderOutreachHtml(bodyEn) {
   let cardInserted = false;
   const card = '<p style="margin:18px 0"><img src="cid:' + CARD_CID + '" alt="' + escapeHtml(CARD_ALT) + '" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0"></p>';
   for (const block of blocks) {
-    const lines = block.split('\n').map(line => line.trim()).filter(Boolean);
+    const lines = block.split('\n').map(line => line.trim()).filter(line => line && !isVideoUrlLine(line));
+    if (!lines.length) continue;
     if (lines[0] === VIDEO_LINE_EN) {
       if (!cardInserted) {
         html.push(card);
         cardInserted = true;
       }
       html.push('<p style="margin:0 0 14px"><a href="' + VIDEO_URL + '">' + escapeHtml(VIDEO_LINE_EN) + '</a></p>');
+      const rest = lines.slice(1);
+      if (rest.length) html.push('<p style="margin:0 0 14px">' + rest.map(escapeHtml).join('<br>') + '</p>');
       continue;
     }
     html.push('<p style="margin:0 0 14px">' + lines.map(escapeHtml).join('<br>') + '</p>');
@@ -497,21 +517,35 @@ function isQuoteInviteZh(paragraph) {
   return /圖面/.test(paragraph) && /(報價|數量)/.test(paragraph);
 }
 
+function stripVideoUrlAfterLine(text, videoLine) {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    out.push(lines[i]);
+    if (lines[i].trim() === videoLine && i + 1 < lines.length && isVideoUrlLine(lines[i + 1])) i += 1;
+  }
+  return out.join('\n');
+}
+
 function alreadyNewFormat(bodyEn, bodyZh) {
-  return bodyEn.includes(VIDEO_LINE_EN) && bodyEn.includes(VIDEO_URL) && bodyEn.includes(CLOSING_EN)
+  return bodyEn.includes(VIDEO_LINE_EN) && bodyEn.includes(CLOSING_EN)
     && !bodyEn.includes(PHOTO_SENTENCE_EN)
     && bodyZh.includes(VIDEO_LINE_ZH) && bodyZh.includes(CLOSING_ZH)
-    && !bodyZh.includes(PHOTO_SENTENCE_ZH);
+    && !bodyZh.includes(PHOTO_SENTENCE_ZH)
+    && stripVideoUrlAfterLine(bodyEn, VIDEO_LINE_EN) === bodyEn.replace(/\r\n/g, '\n')
+    && stripVideoUrlAfterLine(bodyZh, VIDEO_LINE_ZH) === bodyZh.replace(/\r\n/g, '\n');
 }
 
 export function rewriteDraftFormat(draft) {
-  const bodyEn = stripPhotoSentence(draft && draft.body_en, PHOTO_SENTENCE_EN);
-  const bodyZh = stripPhotoSentence(draft && draft.body_zh, PHOTO_SENTENCE_ZH);
+  const bodyEn = stripVideoUrlAfterLine(stripPhotoSentence(draft && draft.body_en, PHOTO_SENTENCE_EN), VIDEO_LINE_EN);
+  const bodyZh = stripVideoUrlAfterLine(stripPhotoSentence(draft && draft.body_zh, PHOTO_SENTENCE_ZH), VIDEO_LINE_ZH);
   if (!bodyEn.trim() || !bodyZh.trim()) {
     return { ok: false, reason: '草稿缺少英文或中文正文' };
   }
-  if (alreadyNewFormat(bodyEn, bodyZh) && !(draft && (draft.photo_id || draft.photo_filename || draft.photo_reason))) {
-    return { ok: true, changed: false, body_en: bodyEn, body_zh: bodyZh };
+  const originalEn = String((draft && draft.body_en) || '').replace(/\r\n/g, '\n').trim();
+  const originalZh = String((draft && draft.body_zh) || '').replace(/\r\n/g, '\n').trim();
+  if (alreadyNewFormat(bodyEn, bodyZh) && bodyEn.trim() === originalEn && bodyZh.trim() === originalZh && !(draft && (draft.photo_id || draft.photo_filename || draft.photo_reason))) {
+    return { ok: true, changed: false, body_en: bodyEn.trim(), body_zh: bodyZh.trim() };
   }
 
   const en = splitSignature(bodyEn);
@@ -528,19 +562,15 @@ export function rewriteDraftFormat(draft) {
   if (!enReady) {
     if (enInvites.length !== 1) return { ok: false, reason: '英文正文找不到唯一可替換的報價邀請段落' };
     enParts = enParts.flatMap(part => part === enInvites[0]
-      ? [VIDEO_LINE_EN + '\n' + VIDEO_URL, CLOSING_EN]
+      ? [VIDEO_LINE_EN, CLOSING_EN]
       : [part]);
-  } else if (!en.main.includes(VIDEO_URL)) {
-    enParts = enParts.map(part => part === VIDEO_LINE_EN ? VIDEO_LINE_EN + '\n' + VIDEO_URL : part);
   }
 
   if (!zhReady) {
     if (zhInvites.length !== 1) return { ok: false, reason: '中文全文找不到唯一可替換的報價邀請段落' };
     zhParts = zhParts.flatMap(part => part === zhInvites[0]
-      ? [VIDEO_LINE_ZH + '\n' + VIDEO_URL, CLOSING_ZH]
+      ? [VIDEO_LINE_ZH, CLOSING_ZH]
       : [part]);
-  } else if (!zh.main.includes(VIDEO_URL)) {
-    zhParts = zhParts.map(part => part === VIDEO_LINE_ZH ? VIDEO_LINE_ZH + '\n' + VIDEO_URL : part);
   }
 
   const nextEn = enParts.join('\n\n') + '\n\n' + en.signature;
