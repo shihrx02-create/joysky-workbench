@@ -2,9 +2,9 @@
  * JoySky 工作台 - Cloudflare Worker + D1 (精簡穩定版)
  */
 const CORS = {
-  'Access-Control-全部ow-Origin': '*',
-  'Access-Control-全部ow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-全部ow-Headers': 'Content-Type, X-Workbench-Key',
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Workbench-Key',
 };
 
 function json(data, status = 200) {
@@ -33,7 +33,8 @@ function rowToProspect(row) {
 }
 
 function checkAuth(request, env) {
-  const expected = env.WORKBENCH_PASSWORD || 'joysky2026';
+  const expected = env.WORKBENCH_PASSWORD;
+  if (!expected) return false;
   const key = request.headers.get('X-Workbench-Key') || '';
   const auth = request.headers.get('Authorization') || '';
   if (key === expected) return true;
@@ -52,6 +53,9 @@ export default {
 
     // API
     if (path.startsWith('/api/')) {
+      if (!env.WORKBENCH_PASSWORD) {
+        return json({ error: 'WORKBENCH_PASSWORD is not configured' }, 503);
+      }
       if (!checkAuth(request, env)) {
         return json({ error: 'Unauthorized' }, 401);
       }
@@ -283,7 +287,7 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
               <option value="existing">現有客戶</option>
               <option value="review">待複核</option>
             </select>
-            <button class="btn btn-primary" id="btn-save-review">儲存 待複核</button>
+            <button class="btn btn-primary" id="btn-save-review">儲存審核</button>
           </div>
         </div>
         <div class="core">
@@ -380,7 +384,7 @@ function renderList(){
   const el=document.getElementById('list');
   if(!list.length){el.innerHTML='<div style="padding:20px;color:#94a3b8;text-align:center">尚無公司</div>';return}
   el.innerHTML=list.map(p=>'<div class="card '+(p.prospect_id===cur?'active':'')+'" data-id="'+p.prospect_id+'"><div class="card-name">'+esc(p.company_legal_name||'未命名')+'</div><div class="card-meta">'+esc(p.country||'')+' <span class="badge st-'+(p.review_status||'pending')+'">'+(p.review_status||'pending')+'</span></div><div class="card-meta">'+esc(p.part_name||p.product_name||'')+'</div></div>').join('');
-  el.query選擇or全部('.card').forEach(c=>c.onclick=()=>select(c.dataset.id));
+  el.querySelectorAll('.card').forEach(c=>c.onclick=()=>select(c.dataset.id));
 }
 
 function select(id){
@@ -408,7 +412,7 @@ function select(id){
 
 function openForm(edit){
   document.getElementById('modal').classList.remove('hidden');
-  document.getElementById('form-title').textContent=edit?'編輯 Company':'新增公司';
+  document.getElementById('form-title').textContent=edit?'編輯公司':'新增公司';
   document.getElementById('f-legal').value='';
   document.getElementById('f-country').value='';
   document.getElementById('f-web').value='';
@@ -472,22 +476,22 @@ async function saveForm(){
     else await api('POST','/prospects',data);
     document.getElementById('modal').classList.add('hidden');
     await load();
-    toast('儲存d');
+    toast('已儲存');
   }catch(e){toast(e.message)}
 }
 
-async function save待複核(){
+async function saveReview(){
   if(!cur)return;
   const p=list.find(x=>x.prospect_id===cur);
   if(!p)return;
   p.review_status=document.getElementById('d-status').value;
   p.review_note=document.getElementById('d-note').value;
-  try{await api('PUT','/prospects/'+cur,p);await load();toast('待複核 saved')}catch(e){toast(e.message)}
+  try{await api('PUT','/prospects/'+cur,p);await load();toast('已儲存審核')}catch(e){toast(e.message)}
 }
 
 document.getElementById('btn-login').onclick=tryLogin;
-document.getElementById('pwd').onkeydown=e=>{if(e.key==='進入')tryLogin()};
-document.getElementById('tabs').onclick=e=>{if(e.target.classList.contains('tab')){document.query選擇or全部('.tab').forEach(t=>t.classList.remove('active'));e.target.classList.add('active');filter.s=e.target.dataset.s;load()}};
+document.getElementById('pwd').onkeydown=e=>{if(e.key==='Enter')tryLogin()};
+document.getElementById('tabs').onclick=e=>{if(e.target.classList.contains('tab')){document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));e.target.classList.add('active');filter.s=e.target.dataset.s;load()}};
 document.getElementById('filter-date').onchange=e=>{filter.date=e.target.value;load()};
 document.getElementById('btn-today').onclick=()=>{document.getElementById('filter-date').value=today();filter.date=today();load()};
 document.getElementById('search').oninput=e=>{filter.q=e.target.value;load()};
@@ -495,8 +499,8 @@ document.getElementById('btn-add').onclick=()=>openForm();
 document.getElementById('btn-edit').onclick=()=>openForm(cur);
 document.getElementById('btn-cancel').onclick=()=>document.getElementById('modal').classList.add('hidden');
 document.getElementById('btn-save').onclick=saveForm;
-document.getElementById('btn-save-review').onclick=save待複核;
-document.getElementById('btn-stats').onclick=async()=>{try{const s=await api('GET','/stats');alert('今天 '+s.today+'\\n今天 batch: '+s.today_count+'\\n已通過: '+s.today_approved+'\\n待審核: '+s.today_pending+'\\nTotal: '+s.total)}catch(e){toast(e.message)}};
+document.getElementById('btn-save-review').onclick=saveReview;
+document.getElementById('btn-stats').onclick=async()=>{try{const s=await api('GET','/stats');alert('今天 '+s.today+'\\n今天批次: '+s.today_count+'\\n已通過: '+s.today_approved+'\\n待審核: '+s.today_pending+'\\n總計: '+s.total)}catch(e){toast(e.message)}};
 
 if(key){
   fetch(API+'/stats',{headers:{'X-Workbench-Key':key}}).then(r=>{
