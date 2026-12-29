@@ -297,7 +297,7 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
 .topbar{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:50}
 .logo{background:var(--primary);color:#fff;font-weight:700;padding:8px 12px;border-radius:8px;font-size:14px}
 .btn{padding:8px 14px;border-radius:8px;border:1px solid transparent;font-size:13px;font-weight:500;cursor:pointer;font-family:inherit}
-.btn-primary{background:var(--primary);color:#fff}.btn-ghost{background:transparent;border-color:var(--border)}
+.btn-primary{background:var(--primary);color:#fff}.btn-ghost{background:transparent;border-color:var(--border)}.btn-danger{background:#fff;color:#b91c1c;border-color:#fecaca}
 .filter-bar{display:flex;gap:12px;padding:10px 20px;background:var(--surface);border-bottom:1px solid var(--border);flex-wrap:wrap;align-items:center}
 .tab{padding:6px 12px;border-radius:6px;border:none;background:transparent;font-size:13px;cursor:pointer;color:var(--muted)}
 .tab.active{background:var(--primary-light);color:var(--primary);font-weight:600}
@@ -474,6 +474,7 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
             <button class="btn btn-ghost" id="btn-mail-save">儲存草稿</button>
             <button class="btn btn-ghost" id="btn-mail-regen">重新產生草稿</button>
             <button class="btn btn-primary" id="btn-mail-send">確認寄出</button>
+            <button class="btn btn-danger" id="btn-mail-remove">不適合，移除</button>
           </div>
           <div id="m-send-status" style="margin-top:10px;color:var(--muted);font-size:12px"></div>
           <div id="m-send-history" style="margin-top:8px"></div>
@@ -535,6 +536,18 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
       <button class="btn btn-ghost" id="btn-send-cancel">取消</button>
       <button class="btn btn-primary" id="btn-send-ok">確認寄出</button>
+    </div>
+  </div>
+</div>
+<div id="remove-modal" class="modal hidden">
+  <div class="modal-box" style="max-width:520px">
+    <h3 style="margin-bottom:12px">不適合，移除</h3>
+    <p style="margin-bottom:8px">確認後會把這家公司改為已排除，並從寄信工作區拿掉。草稿會保留。</p>
+    <label for="remove-reason" style="display:block;margin:10px 0 6px">原因（選填）</label>
+    <input id="remove-reason" maxlength="200" placeholder="例如：重新看官網後產品不符" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;font-family:inherit">
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+      <button class="btn btn-ghost" id="btn-remove-cancel">取消</button>
+      <button class="btn btn-danger" id="btn-remove-ok">確認移除</button>
     </div>
   </div>
 </div>
@@ -1016,6 +1029,17 @@ function advanceMailAfterConfirm(id){
   const next=idx>=0?(mailItems[idx+1]||(idx>0?mailItems[idx-1]:null)):mailItems[0];
   if(next&&next.prospect_id!==id)openMailItem(next.prospect_id);
 }
+function advanceMailAfterRemove(id){
+  const idx=mailItems.findIndex(p=>p.prospect_id===id);
+  if(idx>=0)mailItems.splice(idx,1);
+  renderMailList();
+  if(!mailItems.length){
+    clearMailDetail(mailFilter==='drafted'?'目前沒有待確認的草稿':'請選擇已通過的公司來檢查開發信');
+    return;
+  }
+  const nextIdx=idx<0?0:Math.min(idx, mailItems.length-1);
+  openMailItem(mailItems[nextIdx].prospect_id);
+}
 async function openMailItem(id){
   mailCur=id;
   renderMailList();
@@ -1049,6 +1073,8 @@ async function openMailItem(id){
     document.getElementById('btn-mail-save').disabled=locked;
     document.getElementById('btn-mail-send').disabled=locked;
     document.getElementById('btn-mail-regen').disabled=locked;
+    const blockedSend=(data.sends||[]).some(job=>['queued','claimed','sent','unknown'].includes(job.state));
+    document.getElementById('btn-mail-remove').disabled=blockedSend;
     document.getElementById('m-recipient').value=draft.recipient||'';
     document.getElementById('m-subject').value=draft.subject||'';
     document.getElementById('m-body').value=draft.body_en||'';
@@ -1147,6 +1173,34 @@ async function confirmSend(){
     toast(e.message);
   }
 }
+function openRemoveConfirm(){
+  if(!mailCur)return;
+  document.getElementById('remove-reason').value='';
+  document.getElementById('remove-modal').classList.remove('hidden');
+  document.getElementById('remove-reason').focus();
+}
+async function confirmRemove(){
+  if(!mailCur)return;
+  const ok=document.getElementById('btn-remove-ok');
+  if(ok.disabled)return;
+  ok.disabled=true;
+  const removedId=mailCur;
+  const company=(mailCurrent&&mailCurrent.prospect&&mailCurrent.prospect.company_legal_name)
+    ||((mailItems.find(p=>p.prospect_id===removedId)||{}).company_legal_name)
+    ||'';
+  const reason=document.getElementById('remove-reason').value.trim();
+  try{
+    await api('POST','/mail-workspace/'+encodeURIComponent(removedId)+'/remove',{reason:reason});
+    document.getElementById('remove-modal').classList.add('hidden');
+    advanceMailAfterRemove(removedId);
+    toast('已移除：'+company);
+  }catch(e){
+    document.getElementById('remove-modal').classList.add('hidden');
+    toast(e.message);
+  }finally{
+    ok.disabled=false;
+  }
+}
 
 async function saveReview(){
   if(!cur)return;
@@ -1178,8 +1232,11 @@ document.getElementById('mail-tabs').onclick=e=>{if(e.target.classList.contains(
 document.getElementById('btn-mail-save').onclick=saveMailDraft;
 document.getElementById('btn-mail-regen').onclick=regenMailDraft;
 document.getElementById('btn-mail-send').onclick=openSendConfirm;
+document.getElementById('btn-mail-remove').onclick=openRemoveConfirm;
 document.getElementById('btn-send-cancel').onclick=()=>document.getElementById('send-modal').classList.add('hidden');
 document.getElementById('btn-send-ok').onclick=confirmSend;
+document.getElementById('btn-remove-cancel').onclick=()=>document.getElementById('remove-modal').classList.add('hidden');
+document.getElementById('btn-remove-ok').onclick=confirmRemove;
 document.getElementById('lightbox-close').onclick=closeLightbox;
 document.getElementById('lightbox').onclick=e=>{if(e.target.id==='lightbox')closeLightbox()};
 document.getElementById('btn-stats').onclick=async()=>{try{const s=await api('GET','/stats');alert('今天 '+s.today+'\\n今天批次: '+s.today_count+'\\n已通過: '+s.today_approved+'\\n待審核: '+s.today_pending+'\\n總計: '+s.total)}catch(e){toast(e.message)}};
